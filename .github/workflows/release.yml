@@ -92,11 +92,21 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: |
-          clang-cl --version
+          rem Use the clang-cl that ships inside this Visual Studio install, not
+          rem the standalone LLVM in C:\Program Files\LLVM (first on PATH).
+          rem The MSVC STL only supports the Clang version VS ships with it:
+          rem STL 14.52 (VS 18.12, windows-latest since late Nov 2026) rejects
+          rem Clang < 22 with STL1000, while the image's standalone LLVM is 20.
+          set "FLEXAIDS_CLANG_CL=%VCINSTALLDIR%Tools\Llvm\x64\bin\clang-cl.exe"
+          if not exist "%FLEXAIDS_CLANG_CL%" (
+            echo ::error::VS-bundled clang-cl not found at %FLEXAIDS_CLANG_CL%
+            exit /b 1
+          )
+          "%FLEXAIDS_CLANG_CL%" --version || exit /b 1
           cmake -S . -B build -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
-            -DCMAKE_C_COMPILER=clang-cl ^
-            -DCMAKE_CXX_COMPILER=clang-cl ^
+            "-DCMAKE_C_COMPILER=%FLEXAIDS_CLANG_CL%" ^
+            "-DCMAKE_CXX_COMPILER=%FLEXAIDS_CLANG_CL%" ^
             -DFLEXAIDS_USE_OPENMP=OFF ^
             -DFLEXAIDS_USE_CUDA=OFF ^
             -DFLEXAIDS_USE_METAL=OFF ^
