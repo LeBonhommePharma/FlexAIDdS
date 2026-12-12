@@ -13,8 +13,8 @@
 //                  sha256=8dcf34e6a025093587d066dd8ecc110bcf02d7d48df7ef05b329d8b4f52cbda1
 //                  n=59 provenance=DEFINITION_YAML primary_source=10.1021/acs.jcim.5b00078
 //   casf2016       benchmarks/datasets/casf2016_core_codes.csv
-//                  sha256=c90f591e09fb3c2edeb808a19ba2d9b4f96b6f5b9bd726009de91d17c88a1b1a
-//                  n=283 provenance=EXTRACTED_FROM_CODE primary_source=UNVERIFIED
+//                  sha256=59b89437bf73dfe0cd32a8ae86e6822a73188f51c5e355feea0f09b139a0d917
+//                  n=285 provenance=ROSTER_CSV primary_source=10.1021/acs.jcim.8b00545
 //
 // provenance=EXTRACTED_FROM_CODE means the source was lifted out of the C++ literal
 // because no definition file held the list. That is CIRCULAR: it proves only what
@@ -65,45 +65,45 @@ inline const std::vector<std::string>& hap2_codes() {
     return v;
 }
 
-// casf2016 -- benchmarks/datasets/casf2016_core_codes.csv (EXTRACTED_FROM_CODE)
+// casf2016 -- benchmarks/datasets/casf2016_core_codes.csv (ROSTER_CSV)
 inline const std::vector<std::string>& casf2016_codes() {
     static const std::vector<std::string> v = {
-        "1A30", "1B6J", "1B6K", "1BMA", "1C5Z", "1E66", "1EBY", "1F8B",
-        "1F8D", "1FEN", "1FKI", "1G2K", "1GKC", "1GNI", "1GNM", "1GPK",
-        "1HFS", "1HNN", "1HP0", "1HQ2", "1IA1", "1J3J", "1J4R", "1JD0",
-        "1JJE", "1K1J", "1K3U", "1KZK", "1L2S", "1L7F", "1LPZ", "1M2Z",
-        "1MQ6", "1N1M", "1N2J", "1N2V", "1N46", "1NAV", "1OF1", "1OF6",
-        "1OPK", "1OQ5", "1OWE", "1OYT", "1P2Y", "1P62", "1PMN", "1PSO",
-        "1Q1G", "1Q41", "1Q4G", "1R1H", "1R55", "1R58", "1R9O", "1S19",
-        "1S3V", "1SG0", "1SJ0", "1SQ5", "1T40", "1T46", "1T49", "1T9B",
-        "1TT1", "1TW6", "1TZ8", "1U1C", "1U4D", "1UML", "1UNL", "1UOU",
-        "1V0P", "1V48", "1V4S", "1VCJ", "1W1P", "1W2G", "1X8X", "1XM6",
-        "1XOZ", "1Y6B", "1Y6R", "1YGC", "1YQY", "1YV3", "1YVF", "1YWR",
-        "1Z95", "2AL5", "2BM2", "2BR1", "2BSM", "2BYS", "2C3I", "2CET",
-        "2CGR", "2D3U", "2FVD", "2G70", "2GBP", "2GQG", "2HB1", "2HR7",
-        "2IW1", "2J62", "2J78", "2JDM", "2JDY", "2OBF", "2P4Y", "2PQ9",
-        "2QBP", "2QBQ", "2QBR", "2QBS", "2R9W", "2V00", "2VO5", "2VVN",
-        "2VW5", "2W66", "2W97", "2WBG", "2WCA", "2WER", "2WHB", "2WN9",
-        "2WT2", "2WTV", "2WYG", "2X00", "2X0Y", "2XB8", "2XBV", "2XDL",
-        "2XHM", "2XJ7", "2XJJ", "2XNB", "2XYS", "2Y5H", "2YFE", "2YGE",
-        "2YLB", "2YMD", "2YPL", "2ZB1", "2ZXD", "3AO4", "3AGN", "3BL1",
-        "3BV9", "3CJ4", "3CJ2", "3CKZ", "3CYU", "3D4Z", "3DD0", "3DDQ",
-        "3DXG", "3EBP", "3EIG", "3EL1", "3F3A", "3F3C", "3F3D", "3F3E",
-        "3FV1", "3FV2", "3GBB", "3GEN", "3GI5", "3GP0", "3GQL", "3GV9",
-        "3GVU", "3HUC", "3IAR", "3JVR", "3JVS", "3JY0", "3K5V", "3KGP",
-        "3KMZ", "3KR8", "3KWA", "3L3N", "3L4U", "3L4W", "3L7B", "3LKA",
-        "3MFV", "3MNA", "3MUZ", "3MY5", "3N7A", "3N86", "3NW9", "3NZK",
-        "3OAF", "3OOF", "3OUP", "3OZS", "3OZT", "3P3G", "3P5O", "3PCG",
-        "3PE2", "3PFQ", "3PRS", "3PWW", "3QAA", "3QBH", "3QGW", "3QGY",
-        "3QQK", "3QTI", "3R88", "3RLQ", "3RT4", "3RUX", "3RYJ", "3S8O",
-        "3SXR", "3SYR", "3U5J", "3U5L", "3UAH", "3UAJ", "3UIB", "3UP2",
-        "3UPV", "3UTU", "3UWK", "3VD4", "3VF5", "3VHE", "3VRI", "3WMC",
-        "3ZSO", "3ZYX", "4AGM", "4AGN", "4AGQ", "4BKT", "4CIG", "4CRA",
-        "4CRC", "4DE1", "4DE2", "4DJP", "4DLI", "4E5W", "4EA2", "4EOR",
-        "4F09", "4F2W", "4F3C", "4GAM", "4GFM", "4GID", "4GIH", "4GKM",
-        "4GR0", "4HGE", "4IQJ", "4IVB", "4IVC", "4IVD", "4J21", "4J28",
-        "4JFS", "4JIA", "4JSZ", "4JXS", "4K18", "4K77", "4KAW", "4KEL",
-        "4KNE", "4KZ6", "4KZQ",
+        "3UI7", "3UUO", "4LLX", "5C28", "5C2H", "2V00", "3PRS", "3PWW",
+        "3URI", "3WZ8", "3QGY", "4M0Y", "4M0Z", "4QD6", "4RFM", "4CR9",
+        "4CRA", "4CRC", "4TY7", "4X6P", "4AGN", "4AGP", "4AGQ", "5A7B",
+        "5ABA", "2C3I", "3BGZ", "3JYA", "4K18", "5DWR", "2V7A", "3K5V",
+        "3MSS", "3PYY", "4TWP", "3U8K", "3U8N", "3WTJ", "3ZDG", "4QAC",
+        "1A30", "1EBY", "1G2K", "2QNQ", "3O9I", "3P5O", "3U5J", "4LZS",
+        "4OGJ", "4WIV", "1PS3", "3D4Z", "3DX1", "3DX2", "3EJR", "3EBP",
+        "3G2N", "3L7B", "3SYR", "4EKY", "2VVN", "2W4X", "2W66", "2WCA",
+        "2XJ7", "3ARP", "3ARQ", "3ARU", "3ARV", "3ARY", "3CJ4", "3GNW",
+        "4EO8", "4IH5", "4IH7", "1E66", "1GPK", "1GPN", "1H22", "1H23",
+        "3F3A", "3F3C", "3F3D", "3F3E", "4MME", "2CBV", "2CET", "2J78",
+        "2J7H", "2WBG", "2VKM", "3RSX", "3UDH", "4DJV", "4GID", "2WVT",
+        "2XII", "4J28", "4JFS", "4PCS", "1R5Y", "1S38", "3GC5", "3GE7",
+        "3RR4", "2ZB1", "3E92", "3E93", "4DLI", "4F9W", "3QQS", "3R88",
+        "3TWP", "4GKM", "4OWM", "2R9W", "3GR2", "3GV9", "4JXS", "4KZ6",
+        "1BZC", "2HB1", "2QBP", "2QBQ", "2QBR", "1Q8T", "1Q8U", "1YDR",
+        "1YDT", "3AG9", "1QF1", "1Z9G", "3FCQ", "4TMN", "5TMN", "3COY",
+        "3COZ", "3IVG", "4DDH", "4DDK", "1PXN", "2FVD", "2XNB", "3PXF",
+        "4EOR", "4E5W", "4IVB", "4IVC", "4IVD", "4K77", "4E6Q", "4F09",
+        "4GFM", "4HGE", "4JIA", "1NVQ", "2BR1", "2BRB", "3JVR", "3JVS",
+        "2ZCQ", "2ZCR", "2ZY1", "3ACW", "4EA2", "1BCU", "1OYT", "2ZDA",
+        "3BV9", "3UTU", "2P4Y", "2YFE", "3B1M", "3FUR", "3U9Q", "2WTV",
+        "3E5A", "3MYG", "3UO4", "3UP2", "1C5Z", "1O5B", "1OWH", "1SQA",
+        "3KGP", "2WEG", "3DD0", "3KWA", "3RYJ", "4JSZ", "1YC1", "2XDL",
+        "2YKI", "3B27", "3RLR", "1Z95", "3B5R", "3B65", "3B68", "3G0W",
+        "1P1N", "1P1Q", "1SYI", "2AL5", "4U4S", "3G2Z", "3G31", "4DE1",
+        "4DE2", "4DE3", "1VSO", "3FV1", "3FV2", "3GBB", "4DLD", "1QKT",
+        "2P15", "2POG", "2QE4", "4MGD", "1LPG", "1MQ6", "1Z6E", "2XBV",
+        "2Y5H", "1NC1", "1NC3", "1Y6R", "4F2W", "4F3C", "1K1I", "1O3F",
+        "1UTO", "3GY4", "4ABG", "2FXS", "2IWX", "2VW5", "2WER", "2YGE",
+        "3KR8", "4J21", "4J3L", "4KZQ", "4KZU", "2WN9", "2WNC", "2X00",
+        "2XYS", "2YMD", "3NW9", "3OE4", "3OE5", "3OZS", "3OZT", "3AO4",
+        "3ZSO", "3ZSX", "3ZT2", "4CIG", "2XB8", "3N76", "3N7A", "3N86",
+        "4CIW", "4BKT", "4W9C", "4W9H", "4W9I", "4W9L", "3NQ9", "3UEU",
+        "3UEV", "3UEW", "3UEX", "3EHY", "3LKA", "3NX7", "3TSK", "4GR0",
+        "1O0H", "1U1B", "1W4O", "3D6Q", "3DXG",
     };
     return v;
 }
@@ -134,8 +134,8 @@ inline const std::vector<DatasetCodeSource>& dataset_code_sources() {
          "DEFINITION_YAML", "10.1021/acs.jcim.5b00078", 59},
         {"casf2016", "DatasetRunner::casf2016_codes",
          "benchmarks/datasets/casf2016_core_codes.csv",
-         "c90f591e09fb3c2edeb808a19ba2d9b4f96b6f5b9bd726009de91d17c88a1b1a",
-         "EXTRACTED_FROM_CODE", "UNVERIFIED", 283},
+         "59b89437bf73dfe0cd32a8ae86e6822a73188f51c5e355feea0f09b139a0d917",
+         "ROSTER_CSV", "10.1021/acs.jcim.8b00545", 285},
     };
     return v;
 }

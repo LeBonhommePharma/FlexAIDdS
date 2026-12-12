@@ -110,15 +110,16 @@ REGISTRY: List[CodeList] = [
         cpp_function="DatasetRunner::casf2016_codes",
         source="benchmarks/datasets/casf2016_core_codes.csv",
         reader="csv:pdb_id",
-        expected_n=283,
-        provenance="EXTRACTED_FROM_CODE",
-        primary_source="UNVERIFIED",
+        expected_n=285,
+        provenance="ROSTER_CSV",
+        primary_source="10.1021/acs.jcim.8b00545",
         note=(
-            "CIRCULAR: no definition file held these codes. Both copies of casf2016.yaml "
-            "declare a 29-code tier-1 subset, not this list, so the source CSV was "
-            "extracted from the C++ literal itself and proves only what the code already "
-            "said. Separately: the audit found only 115 of these overlap the published "
-            "CASF-2016 core set -- that defect is NOT addressed by this codegen."
+            "The published CASF-2016 core set: CoreSet.dat from the Su et al. 2019 "
+            "package (sha256 16d21363...), 285 codes in 57 clusters of exactly 5, "
+            "enforced by test_casf2016_roster_is_the_published_core_set. Replaced the "
+            "283-code roster that had been extracted from the C++ literal and overlapped "
+            "the published set on only 115 codes (issue #482). The copy is a public "
+            "mirror checked by that invariant, not the registration-gated primary download."
         ),
     ),
 ]

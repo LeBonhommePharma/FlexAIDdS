@@ -44,26 +44,30 @@ targets:
   # cytochrome P450-cam. The names below are the RCSB polymer-entity
   # descriptions, fetched per code, not recalled.
   #
+  # 2026-12-12 (issue #482): the executed roster is now the published 285-code
+  # core set (CoreSet.dat). 11 codes below were not members of it and are
+  # commented out, so this tier-1 subset is a strict subset of the core set.
+  #
   # 1a30 is commented out: it carries no non-polymer component, so the runner
   # now REFUSES it (DatasetRunner::is_non_dockable).
   # - 1a30  # TRIPEPTIDE GLU-ASP-LEU + HIV-1 PROTEASE  -- REMOVED: NON-DOCKABLE (no non-polymer component)
   - 1gpk   # ACETYLCHOLINESTERASE
-  - 1hvr   # HIV-1 PROTEASE
-  - 2cgr   # IGG2B-KAPPA NC6.8 FAB (HEAVY CHAIN) + IGG2B-KAPPA NC6.8 FAB (LIGHT CHAIN)
+  # - 1hvr   # HIV-1 PROTEASE  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
+  # - 2cgr   # IGG2B-KAPPA NC6.8 FAB (HEAVY CHAIN) + IGG2B-KAPPA NC6.8 FAB (LIGHT CHAIN)  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
   - 2hb1   # Tyrosine-protein phosphatase non-receptor type 1
   - 1mq6   # COAGULATION FACTOR X LIGHT CHAIN + COAGULATION FACTOR X HEAVY CHAIN
-  - 1n2j   # pantothenate synthetase
+  # - 1n2j   # pantothenate synthetase  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
   - 2cet   # BETA-GLUCOSIDASE A
   - 3arp   # Chitinase A
   - 3acw   # Dehydrosqualene synthase
-  - 1owi   # Urokinase-type plasminogen activator
+  # - 1owi   # Urokinase-type plasminogen activator  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
   - 1ydt   # PROTEIN KINASE INHIBITOR PEPTIDE + C-AMP-DEPENDENT PROTEIN KINASE
-  - 2cbj   # HYALURONIDASE
+  # - 2cbj   # HYALURONIDASE  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
   - 3coy   # Pantothenate synthetase
-  - 2obj   # Proto-oncogene serine/threonine-protein kinase Pim-1
-  - 2qmj   # Maltase-glucoamylase, intestinal
+  # - 2obj   # Proto-oncogene serine/threonine-protein kinase Pim-1  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
+  # - 2qmj   # Maltase-glucoamylase, intestinal  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
   - 2weg   # CARBONIC ANHYDRASE 2
-  - 2zyc   # Peptidoglycan hydrolase FlgJ
+  # - 2zyc   # Peptidoglycan hydrolase FlgJ  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
   - 3d4z   # Alpha-mannosidase 2
   - 3ge7   # Queuine tRNA-ribosyltransferase
   - 3lka   # Macrophage metalloelastase
@@ -73,9 +77,9 @@ targets:
   - 4cra   # Coagulation factor XIa light chain
   - 4e5w   # Tyrosine-protein kinase JAK1
   - 4gfm   # Tyrosine-protein kinase JAK2
-  - 4hjr   # Tyrosine-tRNA ligase
-  - 4roe   # Non-template strand + Template strand + ...
-  - 5cpp   # CYTOCHROME P450-CAM
+  # - 4hjr   # Tyrosine-tRNA ligase  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
+  # - 4roe   # Non-template strand + Template strand + ...  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
+  # - 5cpp   # CYTOCHROME P450-CAM  -- REMOVED 2026-12-12 (#482): not in the published CASF-2016 core set (CoreSet.dat)
   # NOTE: Full list of 285 targets is provided in the CASF-2016 data package.
   # Set data_dir to the extracted CASF-2016/structures/ directory.
 
@@ -107,6 +111,8 @@ non_dockable:
 # depositions withdrawn before release. The C++ list went 285 -> 283 codes.
 # NOTE: neither code ever appeared in this YAML (grep count 0 in both copies) -
 # the defect was C++-only.
+# 2026-12-12 (issue #482): the executed roster is now the published core set from
+# CoreSet.dat (285 codes). Neither 3QGS nor 3RP3 is a member of it.
 removed_nonexistent_codes:
   - "3QGS"  # WDRN, deposited 2011-01-24, never released
   - "3RP3"  # WDRN, deposited 2011-04-26, never released

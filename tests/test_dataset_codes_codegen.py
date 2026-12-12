@@ -188,3 +188,52 @@ def test_generator_refuses_a_source_whose_count_changed(tmp_path):
     with pytest.raises(SystemExit) as ei:
         gen.read_codes(e._replace(expected_n=e.expected_n + 1))
     assert "expected_n" in str(ei.value) or "registry declares" in str(ei.value)
+
+
+# ---------------------------------------------------------------------------
+# casf2016 identity (issue #482): the roster must BE the published core set
+# ---------------------------------------------------------------------------
+
+def _casf_core_invariant(rows):
+    """CASF-2016 as published (Su et al. 2019): 285 complexes, 57 clusters, exactly
+    5 per cluster. Returns a list of violations; empty means the invariant holds."""
+    import collections
+    codes = [r["pdb_id"].strip().upper() for r in rows]
+    clusters = collections.Counter(r["casf_cluster"].strip() for r in rows)
+    bad = []
+    if len(codes) != 285:
+        bad.append("%d rows, expected 285" % len(codes))
+    if len(set(codes)) != len(codes):
+        bad.append("duplicate codes")
+    if len(clusters) != 57:
+        bad.append("%d clusters, expected 57" % len(clusters))
+    off = sorted(c for c, n in clusters.items() if n != 5)
+    if off:
+        bad.append("clusters without exactly 5 members: %s" % off[:5])
+    return bad
+
+
+def _casf_rows():
+    import csv
+    e = next(x for x in gen.REGISTRY if x.slug == "casf2016")
+    with (gen.ROOT / e.source).open(newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def test_casf2016_roster_is_the_published_core_set():
+    """A roster under the slug casf2016 that is not 285 / 57 x 5 is not CASF-2016.
+    The previous 283-code roster failed this on every clause (issue #482)."""
+    e = next(x for x in gen.REGISTRY if x.slug == "casf2016")
+    assert e.provenance == "ROSTER_CSV"
+    assert e.primary_source == "10.1021/acs.jcim.8b00545"
+    assert _casf_core_invariant(_casf_rows()) == []
+
+
+def test_casf2016_invariant_rejects_a_truncated_or_unbalanced_copy():
+    """The invariant is only worth having if it can fail."""
+    rows = _casf_rows()
+    assert _casf_core_invariant(rows[:-5]), "dropping a whole cluster must fail"
+    assert _casf_core_invariant(rows[:-1]), "dropping one complex must fail"
+    moved = [dict(r) for r in rows]
+    moved[0]["casf_cluster"] = moved[-1]["casf_cluster"]
+    assert _casf_core_invariant(moved), "moving a complex between clusters must fail"

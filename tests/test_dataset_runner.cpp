@@ -182,17 +182,14 @@ TEST(DatasetRunnerCodes, AstexDiverse85SpecificCodes) {
 // coordinates were ever published. Neither appears in the removed-entry list, so
 // there is no successor code to substitute and removal was the only option.
 //
-// 283 is asserted here as the size of THIS REPOSITORY'S roster. It is NOT
-// asserted to be the published CASF-2016 core set, and the two are not the same
-// list: a prior audit measured only 115 of these 283 overlapping the published
-// core set, and the generator records this roster's own provenance as
-// EXTRACTED_FROM_CODE / primary_source=UNVERIFIED -- i.e. the declared source
-// was lifted out of the C++ literal and proves only what the code already said.
-// Roster identity is an open question tracked separately; nothing in this test
-// speaks to it.
+// 285 is the published CASF-2016 core set (Su et al. 2019, 57 clusters x 5).
+// Since issue #482 the roster is generated from CoreSet.dat with
+// provenance=ROSTER_CSV; tests/test_dataset_codes_codegen.py enforces the
+// 285 / 57 x 5 invariant on the source CSV. The 283-code roster this replaced
+// overlapped the published set on only 115 codes.
 TEST(DatasetRunnerCodes, CASF2016Count) {
     auto codes = DatasetRunner::casf2016_codes();
-    EXPECT_EQ(codes.size(), 283u);
+    EXPECT_EQ(codes.size(), 285u);
 
     // The compiled list must agree with the count its OWN generated source
     // record declares. A hand-edit to LIB/generated/dataset_codes.inc that adds
@@ -202,9 +199,10 @@ TEST(DatasetRunnerCodes, CASF2016Count) {
               flexaids::generated::dataset_code_source("casf2016").count);
 }
 
-// Withdrawn depositions must stay out BY NAME. A count assertion alone cannot
-// see 3QGS being re-added while some other code is dropped -- the size is
-// conserved and the roster is still wrong.
+// Withdrawn depositions must stay out BY NAME. Neither 3QGS nor 3RP3 is in the
+// published core set; they were in the replaced 283-code roster until a0fef2bf.
+// A count assertion alone cannot see one being re-added while another code is
+// dropped, so the guard stays.
 TEST(DatasetRunnerCodes, CASF2016ExcludesWithdrawnDepositions) {
     auto codes = DatasetRunner::casf2016_codes();
     for (const char* withdrawn : {"3QGS", "3RP3"}) {
