@@ -380,6 +380,30 @@ static_assert(EIGEN_MINOR_VERSION == ${_exp_MINOR}, \"Eigen MINOR version is not
     unset(CMAKE_REQUIRED_QUIET)
 
     if(NOT FLEXAIDS_EIGEN_MACROS_AGREE)
+        # A probe that fails for a reason unrelated to Eigen (the compiler and
+        # its standard library refusing each other, e.g. MSVC STL1000 when
+        # clang-cl is older than the STL supports) would otherwise be
+        # reported below as a shadowing Eigen.  Rule that out first with a
+        # probe that includes only a standard header.
+        set(CMAKE_REQUIRED_QUIET TRUE)
+        check_cxx_source_compiles(
+            "#include <vector>\nint main() { std::vector<int> v(1); return v[0]; }\n"
+            FLEXAIDS_CXX_STDLIB_COMPILES)
+        unset(CMAKE_REQUIRED_QUIET)
+        if(NOT FLEXAIDS_CXX_STDLIB_COMPILES)
+            message(FATAL_ERROR
+                "Eigen version gate could not run: the C++ compiler cannot "
+                "compile a program that includes only <vector>, so the "
+                "failure is the toolchain, not Eigen.\n"
+                "  compiler : ${CMAKE_CXX_COMPILER} "
+                "(${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION})\n"
+                "\n"
+                "A known cause is clang-cl older than the MSVC STL it is "
+                "paired with (error STL1000 'expected Clang N or newer'): use "
+                "the clang-cl bundled with that Visual Studio install. The "
+                "compiler's own error is in "
+                "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml.")
+        endif()
         set(_msg2
             "Eigen version gate: the compiler does not see the Eigen that CMake "
             "resolved.\n"
