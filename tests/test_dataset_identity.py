@@ -71,8 +71,8 @@ def test_sweep_reaches_the_dataset_declarations(sweep):
     ("PDB_CODE_ABSENT", "code_checks", 400),
     ("CONSTANT_COLUMN", "column_checks", 20),
     ("LIGAND_CODE_ABSENT", "ligand_checks", 50),
-    # 85 astex_diverse + 59 hap2 + 29 casf2016 declared codes, across the two live
-    # dataset trees = 346. A floor of 300 survives one slug losing its definition
+    # 85 astex_diverse + 59 hap2 + 18 casf2016 declared codes, across the two live
+    # dataset trees = 324 (casf2016's tier-1 subset went 29 -> 18 in #482). A floor of 300 survives one slug losing its definition
     # but not the rule going quiet, and not PyYAML going missing (which makes
     # compare_generated_to_definition return empty, exactly like compare_mirror).
     ("DEFINITION_CODE_NOT_EXECUTED", "definition_code_checks", 300),
@@ -506,7 +506,7 @@ def test_the_inc_parser_finds_every_slug_with_its_real_count():
     assert set(gen) == {"astex_diverse", "hap2", "casf2016"}, sorted(gen)
     assert len(gen["astex_diverse"]) == 85, len(gen["astex_diverse"])
     assert len(gen["hap2"]) == 59, len(gen["hap2"])
-    assert len(gen["casf2016"]) == 283, len(gen["casf2016"])
+    assert len(gen["casf2016"]) == 285, len(gen["casf2016"])
 
 
 def test_generated_vs_definition_inspects_a_nonzero_number_of_live_codes():
@@ -553,22 +553,15 @@ def test_case_is_normalised_before_comparing(tmp_path):
     assert stats["definition_code_checks"] == 2, stats
 
 
-def test_the_live_casf2016_divergence_is_still_17_of_29():
-    """Pins the measured gap so that changing either side is noticed. Re-measured
-    2026-11-23: casf2016.yaml names 29 codes, 12 are in the executed 283, 17 are
-    not. astex_diverse and hap2 agree exactly and must contribute nothing."""
-    findings, _ = CDI.compare_generated_to_definition(ROOT)
-    by_slug = {}
-    for f in findings:
-        by_slug.setdefault(f.path, []).append(f.detail.split()[0])
-    assert sorted(by_slug) == [
-        "benchmarks/datasets/casf2016.yaml",
-        "python/flexaidds/dataset_runner/datasets/casf2016.yaml",
-    ], sorted(by_slug)
-    expected = ["1HVR", "1OWI", "1YDT", "2CBJ", "2OBJ", "2QMJ", "2WEG", "2ZYC", "3ACW",
-                "3ARP", "3COY", "3GE7", "3MSS", "4AGP", "4HJR", "4ROE", "5CPP"]
-    for path, codes in by_slug.items():
-        assert sorted(codes) == expected, (path, sorted(codes))
+def test_the_live_casf2016_definition_is_a_subset_of_the_executed_core_set():
+    """Pins issue #482's resolution. Until 2026-12-12 casf2016.yaml named 29 codes
+    of which 17 were absent from the executed 283-code roster. The roster is now
+    the published 285-code core set and the definition's tier-1 subset was cut to
+    the 18 codes that are members of it, so no slug may diverge any more."""
+    findings, stats = CDI.compare_generated_to_definition(ROOT)
+    assert not findings, [(f.path, f.detail.split()[0]) for f in findings]
+    # 18 declared x 2 copies, all executed; the subset gap is still measured.
+    assert stats["executed_codes_not_declared"] >= 2 * (285 - 18), stats
 
 
 def test_every_live_generated_vs_definition_finding_is_quarantined_with_a_reason():
