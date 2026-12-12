@@ -1,6 +1,6 @@
 {
  "_comment": "Committed PDB-entry cache for scripts/check_dataset_identity.py. Refresh explicitly with --refresh; never hand-edit.",
- "checked_utc": "2026-09-11T07:43:01Z",
+ "checked_utc": "2026-12-12T16:35:05Z",
  "controls": {
   "negative": "3QGS",
   "negative_resolved": false,
@@ -10,8 +10,8 @@
  },
  "counts": {
   "absent": 2,
-  "distinct": 2558,
-  "present": 2556
+  "distinct": 2603,
+  "present": 2601
  },
  "entries": {
   "1A00": {
@@ -1172,6 +1172,14 @@
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [],
    "resolution_A": 2.0
+  },
+  "1BZC": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "TPI"
+   ],
+   "resolution_A": 2.35
   },
   "1BZD": {
    "exists": true,
@@ -3948,22 +3956,6 @@
    ],
    "resolution_A": 2.6
   },
-  "1GNI": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "OLA"
-   ],
-   "resolution_A": 2.4
-  },
-  "1GNM": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "U0E"
-   ],
-   "resolution_A": 2.3
-  },
   "1GPF": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -4496,16 +4488,6 @@
     "NDP"
    ],
    "resolution_A": 2.1
-  },
-  "1HFS": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "CA",
-    "L04",
-    "ZN"
-   ],
-   "resolution_A": 1.7
   },
   "1HGA": {
    "exists": true,
@@ -5503,16 +5485,6 @@
    ],
    "resolution_A": 1.45
   },
-  "1J4R": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "001",
-    "GOL",
-    "SO4"
-   ],
-   "resolution_A": 1.8
-  },
   "1J51": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -5843,6 +5815,15 @@
     "SO4"
    ],
    "resolution_A": 1.87
+  },
+  "1K1I": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CA",
+    "FD1"
+   ],
+   "resolution_A": 2.2
   },
   "1K1J": {
    "exists": true,
@@ -7486,6 +7467,22 @@
    ],
    "resolution_A": 2.7
   },
+  "1NC1": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "MTH"
+   ],
+   "resolution_A": 2.0
+  },
+  "1NC3": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "FMC"
+   ],
+   "resolution_A": 2.2
+  },
   "1NCA": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -7874,6 +7871,14 @@
    ],
    "resolution_A": 2.44
   },
+  "1O0H": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "ADP"
+   ],
+   "resolution_A": 1.2
+  },
   "1O1I": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -7947,6 +7952,16 @@
     "NA"
    ],
    "resolution_A": 1.58
+  },
+  "1O3F": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "696",
+    "CA",
+    "CL"
+   ],
+   "resolution_A": 1.55
   },
   "1O3P": {
    "exists": true,
@@ -8539,6 +8554,23 @@
    ],
    "resolution_A": 2.8
   },
+  "1P1N": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "KAI"
+   ],
+   "resolution_A": 1.6
+  },
+  "1P1Q": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "AMQ",
+    "ZN"
+   ],
+   "resolution_A": 2.0
+  },
   "1P2A": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -8950,12 +8982,6 @@
    ],
    "resolution_A": 1.8
   },
-  "1PSO": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [],
-   "resolution_A": 2.0
-  },
   "1PTH": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -9286,6 +9312,23 @@
    ],
    "resolution_A": 1.75
   },
+  "1Q8T": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "Y27"
+   ],
+   "resolution_A": 2.0
+  },
+  "1Q8U": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "H52",
+    "MG8"
+   ],
+   "resolution_A": 1.9
+  },
   "1Q9M": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -9354,6 +9397,17 @@
     "PPX"
    ],
    "resolution_A": 1.8
+  },
+  "1QF1": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CA",
+    "DMS",
+    "TI1",
+    "ZN"
+   ],
+   "resolution_A": 2.0
   },
   "1QFK": {
    "exists": true,
@@ -10659,6 +10713,14 @@
    ],
    "resolution_A": 2.6
   },
+  "1SYI": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CPW"
+   ],
+   "resolution_A": 2.1
+  },
   "1T05": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -10716,15 +10778,6 @@
     "STI"
    ],
    "resolution_A": 1.6
-  },
-  "1T49": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "892",
-    "MG"
-   ],
-   "resolution_A": 1.9
   },
   "1T4U": {
    "exists": true,
@@ -11904,6 +11957,16 @@
    ],
    "resolution_A": 2.4
   },
+  "1UTO": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CA",
+    "GOL",
+    "PEA"
+   ],
+   "resolution_A": 1.15
+  },
   "1UV5": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -12234,6 +12297,15 @@
    ],
    "resolution_A": 2.4
   },
+  "1VSO": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "AT1",
+    "GOL"
+   ],
+   "resolution_A": 1.85
+  },
   "1VWT": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -12387,6 +12459,14 @@
     "NAG"
    ],
    "resolution_A": 2.16
+  },
+  "1W4O": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "UA3"
+   ],
+   "resolution_A": 1.6
   },
   "1W6R": {
    "exists": true,
@@ -14275,6 +14355,16 @@
    ],
    "resolution_A": 1.8
   },
+  "1Z9G": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CA",
+    "RRT",
+    "ZN"
+   ],
+   "resolution_A": 1.7
+  },
   "1Z9Y": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -15922,14 +16012,14 @@
    "nonpolymer_comp_ids": [],
    "resolution_A": 1.82
   },
-  "2CBJ": {
+  "2CBV": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "CL",
-    "OAN"
+    "ACT",
+    "CGB"
    ],
-   "resolution_A": 2.35
+   "resolution_A": 1.95
   },
   "2CCH": {
    "exists": true,
@@ -17501,15 +17591,6 @@
    ],
    "resolution_A": 1.87
   },
-  "2GQG": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "1N1",
-    "GOL"
-   ],
-   "resolution_A": 2.4
-  },
   "2GQX": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -18428,14 +18509,6 @@
    "nonpolymer_comp_ids": [],
    "resolution_A": 2.0
   },
-  "2IW1": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "U2F"
-   ],
-   "resolution_A": 1.5
-  },
   "2IW6": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -18464,6 +18537,14 @@
     "SGM"
    ],
    "resolution_A": 2.0
+  },
+  "2IWX": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "M1S"
+   ],
+   "resolution_A": 1.5
   },
   "2J0F": {
    "exists": true,
@@ -18687,15 +18768,6 @@
     "SO4"
    ],
    "resolution_A": 1.5
-  },
-  "2JDY": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "CA",
-    "MMA"
-   ],
-   "resolution_A": 1.7
   },
   "2JE4": {
    "exists": true,
@@ -19104,14 +19176,6 @@
     "SAH"
    ],
    "resolution_A": 2.3
-  },
-  "2OBJ": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "VRV"
-   ],
-   "resolution_A": 2.5
   },
   "2OCF": {
    "exists": true,
@@ -19728,15 +19792,6 @@
    ],
    "resolution_A": 1.75
   },
-  "2PQ9": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "FMT",
-    "GG9"
-   ],
-   "resolution_A": 1.6
-  },
   "2PR3": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -19993,14 +20048,6 @@
    ],
    "resolution_A": 2.3
   },
-  "2QBS": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "024"
-   ],
-   "resolution_A": 2.1
-  },
   "2QE4": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -20025,15 +20072,14 @@
    ],
    "resolution_A": 1.7
   },
-  "2QMJ": {
+  "2QNQ": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "GOL",
-    "NAG",
-    "SO4"
+    "CL",
+    "QN3"
    ],
-   "resolution_A": 1.9
+   "resolution_A": 2.3
   },
   "2QOE": {
    "exists": true,
@@ -20565,6 +20611,15 @@
    ],
    "resolution_A": 2.2
   },
+  "2V7A": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "627",
+    "MG"
+   ],
+   "resolution_A": 2.5
+  },
   "2V96": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -20646,16 +20701,13 @@
    ],
    "resolution_A": 1.45
   },
-  "2VO5": {
+  "2VKM": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "BR",
-    "CL",
-    "EDO",
-    "VBZ"
+    "BSD"
    ],
-   "resolution_A": 2.3
+   "resolution_A": 2.05
   },
   "2VVN": {
    "exists": true,
@@ -20696,17 +20748,6 @@
    ],
    "resolution_A": 2.27
   },
-  "2W97": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "GOL",
-    "MGO",
-    "PGE",
-    "SO4"
-   ],
-   "resolution_A": 2.29
-  },
   "2WBG": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -20742,12 +20783,6 @@
     "RDC"
    ],
    "resolution_A": 1.6
-  },
-  "2WHB": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [],
-   "resolution_A": 2.9
   },
   "2WI2": {
    "exists": true,
@@ -20799,14 +20834,6 @@
    ],
    "resolution_A": 3.05
   },
-  "2WT2": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "NO3"
-   ],
-   "resolution_A": 2.5
-  },
   "2WTV": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -20818,13 +20845,15 @@
    ],
    "resolution_A": 2.4
   },
-  "2WYG": {
+  "2WVT": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "461"
+    "FHN",
+    "GOL",
+    "IMD"
    ],
-   "resolution_A": 1.88
+   "resolution_A": 1.8
   },
   "2X00": {
    "exists": true,
@@ -20833,14 +20862,6 @@
     "GYN"
    ],
    "resolution_A": 2.4
-  },
-  "2X0Y": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "X0T"
-   ],
-   "resolution_A": 2.25
   },
   "2XB8": {
    "exists": true,
@@ -20870,16 +20891,16 @@
    ],
    "resolution_A": 1.98
   },
-  "2XHM": {
+  "2XII": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "EPE",
-    "K26",
-    "NAG",
-    "ZN"
+    "GOL",
+    "SO4",
+    "TA9",
+    "TYR"
    ],
-   "resolution_A": 1.96
+   "resolution_A": 1.8
   },
   "2XJ7": {
    "exists": true,
@@ -20889,15 +20910,6 @@
     "GC2"
    ],
    "resolution_A": 2.0
-  },
-  "2XJJ": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "GOL",
-    "L81"
-   ],
-   "resolution_A": 1.9
   },
   "2XNB": {
    "exists": true,
@@ -20941,11 +20953,13 @@
    ],
    "resolution_A": 1.956
   },
-  "2YLB": {
+  "2YKI": {
    "exists": true,
    "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [],
-   "resolution_A": 1.15
+   "nonpolymer_comp_ids": [
+    "YKI"
+   ],
+   "resolution_A": 1.67
   },
   "2YMD": {
    "exists": true,
@@ -20956,12 +20970,6 @@
     "SRO"
    ],
    "resolution_A": 1.96
-  },
-  "2YPL": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [],
-   "resolution_A": 2.4
   },
   "2YWP": {
    "exists": true,
@@ -21025,6 +21033,34 @@
    ],
    "resolution_A": 2.5
   },
+  "2ZCQ": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "B65",
+    "MG"
+   ],
+   "resolution_A": 2.38
+  },
+  "2ZCR": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "B69",
+    "MG"
+   ],
+   "resolution_A": 1.92
+  },
+  "2ZDA": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "32U",
+    "NA",
+    "PO4"
+   ],
+   "resolution_A": 1.73
+  },
   "2ZFF": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21034,21 +21070,13 @@
    ],
    "resolution_A": 1.47
   },
-  "2ZXD": {
+  "2ZY1": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "ZXD"
+    "830"
    ],
-   "resolution_A": 2.15
-  },
-  "2ZYC": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "PO4"
-   ],
-   "resolution_A": 1.74
+   "resolution_A": 1.78
   },
   "3ACW": {
    "exists": true,
@@ -21058,14 +21086,13 @@
    ],
    "resolution_A": 1.63
   },
-  "3AGN": {
+  "3AG9": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "3AM",
-    "CA"
+    "A02"
    ],
-   "resolution_A": 0.96
+   "resolution_A": 2.0
   },
   "3AID": {
    "exists": true,
@@ -21095,6 +21122,81 @@
    ],
    "resolution_A": 1.55
   },
+  "3ARQ": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "DM5",
+    "GOL"
+   ],
+   "resolution_A": 1.5
+  },
+  "3ARU": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "PNX"
+   ],
+   "resolution_A": 1.9
+  },
+  "3ARV": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "GOL",
+    "SAU"
+   ],
+   "resolution_A": 1.5
+  },
+  "3ARY": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "GOL",
+    "I5I"
+   ],
+   "resolution_A": 1.35
+  },
+  "3B1M": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "KRC"
+   ],
+   "resolution_A": 1.6
+  },
+  "3B27": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "B2T"
+   ],
+   "resolution_A": 1.5
+  },
+  "3B5R": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "B5R"
+   ],
+   "resolution_A": 1.8
+  },
+  "3B65": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3B6"
+   ],
+   "resolution_A": 1.8
+  },
+  "3B68": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "B68"
+   ],
+   "resolution_A": 1.9
+  },
   "3BEI": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21111,6 +21213,14 @@
     "SVR"
    ],
    "resolution_A": 2.5
+  },
+  "3BGZ": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "VX3"
+   ],
+   "resolution_A": 2.4
   },
   "3BIU": {
    "exists": true,
@@ -21130,16 +21240,6 @@
     "NAG"
    ],
    "resolution_A": 1.8
-  },
-  "3BL1": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "BL1",
-    "HG",
-    "ZN"
-   ],
-   "resolution_A": 2.1
   },
   "3BLS": {
    "exists": true,
@@ -21169,15 +21269,6 @@
    ],
    "resolution_A": 2.0
   },
-  "3CJ2": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "NI",
-    "SX3"
-   ],
-   "resolution_A": 1.75
-  },
   "3CJ4": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21186,15 +21277,6 @@
     "SX5"
    ],
    "resolution_A": 2.07
-  },
-  "3CKZ": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "CA",
-    "ZMR"
-   ],
-   "resolution_A": 1.9
   },
   "3COY": {
    "exists": true,
@@ -21205,6 +21287,17 @@
     "GOL"
    ],
    "resolution_A": 2.03
+  },
+  "3COZ": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "54H",
+    "EOH",
+    "GOL",
+    "SO4"
+   ],
+   "resolution_A": 2.0
   },
   "3CP4": {
    "exists": true,
@@ -21225,17 +21318,6 @@
    ],
    "resolution_A": 1.9
   },
-  "3CYU": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "0CR",
-    "1CR",
-    "XE",
-    "ZN"
-   ],
-   "resolution_A": 1.7
-  },
   "3D4Z": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21246,6 +21328,15 @@
    ],
    "resolution_A": 1.39
   },
+  "3D6Q": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "FLC",
+    "U3S"
+   ],
+   "resolution_A": 1.6
+  },
   "3DD0": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21255,14 +21346,28 @@
    ],
    "resolution_A": 1.48
   },
-  "3DDQ": {
+  "3DX1": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "RRC",
-    "SGM"
+    "MRD",
+    "NAG",
+    "PO4",
+    "YHO",
+    "ZN"
    ],
-   "resolution_A": 1.8
+   "resolution_A": 1.21
+  },
+  "3DX2": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "MPD",
+    "MRD",
+    "MZB",
+    "ZN"
+   ],
+   "resolution_A": 1.4
   },
   "3DXG": {
    "exists": true,
@@ -21282,6 +21387,33 @@
    ],
    "resolution_A": 3.1
   },
+  "3E5A": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "SO4",
+    "VX6"
+   ],
+   "resolution_A": 2.3
+  },
+  "3E92": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "G6A",
+    "GOL"
+   ],
+   "resolution_A": 2.0
+  },
+  "3E93": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "19B",
+    "GOL"
+   ],
+   "resolution_A": 2.0
+  },
   "3EBP": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21290,24 +21422,26 @@
    ],
    "resolution_A": 2.0
   },
-  "3EIG": {
+  "3EHY": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "CD",
-    "MTX",
-    "SO4"
+    "CA",
+    "TBL",
+    "ZN"
    ],
-   "resolution_A": 1.7
+   "resolution_A": 1.9
   },
-  "3EL1": {
+  "3EJR": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "ACT",
-    "DR7"
+    "HN4",
+    "MRD",
+    "NAG",
+    "ZN"
    ],
-   "resolution_A": 1.7
+   "resolution_A": 1.27
   },
   "3ERD": {
    "exists": true,
@@ -21368,6 +21502,25 @@
    ],
    "resolution_A": 1.8
   },
+  "3FCQ": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CA",
+    "M3S",
+    "ZN"
+   ],
+   "resolution_A": 1.75
+  },
+  "3FUR": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CL",
+    "Z12"
+   ],
+   "resolution_A": 2.3
+  },
   "3FV1": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21396,6 +21549,41 @@
    ],
    "resolution_A": 1.6
   },
+  "3G0W": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "LGB"
+   ],
+   "resolution_A": 1.95
+  },
+  "3G2N": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "OAK"
+   ],
+   "resolution_A": 2.1
+  },
+  "3G2Z": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "DMS",
+    "GZ2"
+   ],
+   "resolution_A": 1.5
+  },
+  "3G31": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "DMS",
+    "GF1",
+    "PO4"
+   ],
+   "resolution_A": 1.7
+  },
   "3GBB": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21403,6 +21591,16 @@
     "MS8"
    ],
    "resolution_A": 2.1
+  },
+  "3GC5": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "2MQ",
+    "GOL",
+    "ZN"
+   ],
+   "resolution_A": 1.4
   },
   "3GE7": {
    "exists": true,
@@ -21414,40 +21612,22 @@
    ],
    "resolution_A": 1.5
   },
-  "3GEN": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "B43"
-   ],
-   "resolution_A": 1.6
-  },
-  "3GI5": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "K62",
-    "PO4"
-   ],
-   "resolution_A": 1.8
-  },
-  "3GP0": {
+  "3GNW": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
     "CL",
-    "EDO",
-    "NIL"
+    "XNC"
    ],
-   "resolution_A": 1.9
+   "resolution_A": 2.39
   },
-  "3GQL": {
+  "3GR2": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "GQL"
+    "GF4"
    ],
-   "resolution_A": 2.8
+   "resolution_A": 1.8
   },
   "3GV9": {
    "exists": true,
@@ -21460,13 +21640,16 @@
    ],
    "resolution_A": 1.8
   },
-  "3GVU": {
+  "3GY4": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "STI"
+    "CA",
+    "EDO",
+    "PBZ",
+    "SO4"
    ],
-   "resolution_A": 2.05
+   "resolution_A": 1.55
   },
   "3HAT": {
    "exists": true,
@@ -21489,32 +21672,22 @@
    "nonpolymer_comp_ids": [],
    "resolution_A": 2.3
   },
-  "3HUC": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "BOG",
-    "G97",
-    "MES"
-   ],
-   "resolution_A": 1.8
-  },
   "3HVP": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [],
    "resolution_A": 2.8
   },
-  "3IAR": {
+  "3IVG": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "3D1",
-    "GOL",
-    "NI",
-    "NO3"
+    "EDO",
+    "EOH",
+    "FG5",
+    "GOL"
    ],
-   "resolution_A": 1.52
+   "resolution_A": 1.95
   },
   "3JVR": {
    "exists": true,
@@ -21532,13 +21705,13 @@
    ],
    "resolution_A": 1.9
   },
-  "3JY0": {
+  "3JYA": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "LYG"
+    "LWG"
    ],
-   "resolution_A": 2.4
+   "resolution_A": 2.1
   },
   "3K5V": {
    "exists": true,
@@ -21558,15 +21731,6 @@
     "SO4"
    ],
    "resolution_A": 2.35
-  },
-  "3KMZ": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "EQO",
-    "GOL"
-   ],
-   "resolution_A": 2.1
   },
   "3KR8": {
    "exists": true,
@@ -21589,36 +21753,6 @@
    ],
    "resolution_A": 2.0
   },
-  "3L3N": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "CL",
-    "LSW",
-    "ZN"
-   ],
-   "resolution_A": 2.3
-  },
-  "3L4U": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "DSK",
-    "NAG",
-    "SO4"
-   ],
-   "resolution_A": 1.9
-  },
-  "3L4W": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "GOL",
-    "MIG",
-    "NAG"
-   ],
-   "resolution_A": 2.0
-  },
   "3L7B": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21638,25 +21772,6 @@
    ],
    "resolution_A": 1.8
   },
-  "3MFV": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "MN",
-    "Z70"
-   ],
-   "resolution_A": 1.9
-  },
-  "3MNA": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "DWH",
-    "GOL",
-    "ZN"
-   ],
-   "resolution_A": 1.5
-  },
   "3MSS": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21666,26 +21781,22 @@
    ],
    "resolution_A": 1.95
   },
-  "3MUZ": {
+  "3MYG": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "DMS",
-    "IPT",
-    "MG",
-    "NA"
+    "EML",
+    "PG4"
+   ],
+   "resolution_A": 2.4
+  },
+  "3N76": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CA2"
    ],
    "resolution_A": 1.9
-  },
-  "3MY5": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "FMT",
-    "RFZ",
-    "SGM"
-   ],
-   "resolution_A": 2.1
   },
   "3N7A": {
    "exists": true,
@@ -21713,6 +21824,15 @@
    ],
    "resolution_A": 2.3
   },
+  "3NQ9": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CL",
+    "OCA"
+   ],
+   "resolution_A": 1.9
+  },
   "3NW9": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21724,40 +21844,42 @@
    ],
    "resolution_A": 1.65
   },
-  "3NZK": {
+  "3NX7": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "C90",
-    "GOL",
+    "CA",
+    "NHK",
     "ZN"
    ],
    "resolution_A": 1.8
   },
-  "3OAF": {
+  "3O9I": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "OAG",
-    "SO4"
+    "A61",
+    "PO4"
    ],
-   "resolution_A": 1.7
+   "resolution_A": 1.45
   },
-  "3OOF": {
+  "3OE4": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "OOF"
+    "610",
+    "MG"
    ],
-   "resolution_A": 2.29
+   "resolution_A": 1.49
   },
-  "3OUP": {
+  "3OE5": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "ZN"
+    "611",
+    "MG"
    ],
-   "resolution_A": 1.65
+   "resolution_A": 1.52
   },
   "3OZS": {
    "exists": true,
@@ -21777,18 +21899,6 @@
    ],
    "resolution_A": 1.48
   },
-  "3P3G": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "3P3",
-    "DMS",
-    "SO4",
-    "UKW",
-    "ZN"
-   ],
-   "resolution_A": 1.65
-  },
   "3P5O": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -21797,35 +21907,6 @@
     "EDO"
    ],
    "resolution_A": 1.6
-  },
-  "3PCG": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "4HP",
-    "BME",
-    "FE"
-   ],
-   "resolution_A": 1.96
-  },
-  "3PE2": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "E1B",
-    "SO4"
-   ],
-   "resolution_A": 1.9
-  },
-  "3PFQ": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "ANP",
-    "CA",
-    "ZN"
-   ],
-   "resolution_A": 4.0
   },
   "3PHV": {
    "exists": true,
@@ -21872,39 +21953,23 @@
    ],
    "resolution_A": 1.8
   },
-  "3QAA": {
+  "3PYY": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "CL",
-    "G04",
+    "2PE",
+    "3YY",
     "GOL",
-    "NA"
+    "SO4",
+    "STI"
    ],
-   "resolution_A": 1.4
-  },
-  "3QBH": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "QBH"
-   ],
-   "resolution_A": 2.24
+   "resolution_A": 1.85
   },
   "3QGS": {
    "exists": false,
    "experimental_method": null,
    "nonpolymer_comp_ids": [],
    "resolution_A": null
-  },
-  "3QGW": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "L7A",
-    "PQC"
-   ],
-   "resolution_A": 2.1
   },
   "3QGY": {
    "exists": true,
@@ -21915,24 +21980,16 @@
    ],
    "resolution_A": 2.1
   },
-  "3QQK": {
+  "3QQS": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "EDO",
-    "X02"
+    "17C",
+    "DPO",
+    "MG",
+    "PRP"
    ],
-   "resolution_A": 1.86
-  },
-  "3QTI": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "3QT",
-    "CL",
-    "GOL"
-   ],
-   "resolution_A": 2.0
+   "resolution_A": 1.97
   },
   "3R88": {
    "exists": true,
@@ -21945,31 +22002,33 @@
    ],
    "resolution_A": 1.73
   },
-  "3RLQ": {
+  "3RLR": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "3RQ",
+    "3RR",
     "PO4"
    ],
-   "resolution_A": 1.9
+   "resolution_A": 1.7
   },
-  "3RT4": {
+  "3RR4": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "LP5",
-    "TLA"
+    "GOL",
+    "HRD",
+    "ZN"
    ],
-   "resolution_A": 1.7
+   "resolution_A": 1.68
   },
-  "3RUX": {
+  "3RSX": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "BS5"
+    "IOD",
+    "RSV"
    ],
-   "resolution_A": 1.7
+   "resolution_A": 2.48
   },
   "3RYJ": {
    "exists": true,
@@ -21980,24 +22039,6 @@
    ],
    "resolution_A": 1.39
   },
-  "3S8O": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "CL",
-    "NA"
-   ],
-   "resolution_A": 1.85
-  },
-  "3SXR": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "1N1",
-    "SO4"
-   ],
-   "resolution_A": 2.4
-  },
   "3SYR": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22005,6 +22046,27 @@
     "GPK"
    ],
    "resolution_A": 2.4
+  },
+  "3TSK": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CA",
+    "QEG",
+    "ZN"
+   ],
+   "resolution_A": 2.0
+  },
+  "3TWP": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "GOL",
+    "MG",
+    "PRP",
+    "SAL"
+   ],
+   "resolution_A": 1.83
   },
   "3U5J": {
    "exists": true,
@@ -22015,36 +22077,98 @@
    ],
    "resolution_A": 1.6
   },
-  "3U5L": {
+  "3U8K": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "08K",
+    "09P",
+    "NAG",
+    "SO4"
+   ],
+   "resolution_A": 2.47
+  },
+  "3U8N": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "09S",
+    "NAG",
+    "SO4"
+   ],
+   "resolution_A": 2.35
+  },
+  "3U9Q": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "DKA"
+   ],
+   "resolution_A": 1.522
+  },
+  "3UDH": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "091",
+    "EDO",
+    "ZN"
+   ],
+   "resolution_A": 1.7
+  },
+  "3UEU": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CL",
+    "DAO"
+   ],
+   "resolution_A": 2.1
+  },
+  "3UEV": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "GOL",
+    "MYR"
+   ],
+   "resolution_A": 1.9
+  },
+  "3UEW": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "EOH",
+    "PLM"
+   ],
+   "resolution_A": 2.0
+  },
+  "3UEX": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "EOH",
+    "STE"
+   ],
+   "resolution_A": 2.1
+  },
+  "3UI7": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "C1L",
+    "MG",
+    "ZN"
+   ],
+   "resolution_A": 2.28
+  },
+  "3UO4": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "0C0",
     "EDO"
    ],
-   "resolution_A": 1.39
-  },
-  "3UAH": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [],
-   "resolution_A": 1.6
-  },
-  "3UAJ": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "NAG"
-   ],
-   "resolution_A": 3.232
-  },
-  "3UIB": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "SB2"
-   ],
-   "resolution_A": 2.65
+   "resolution_A": 2.45
   },
   "3UP2": {
    "exists": true,
@@ -22055,11 +22179,11 @@
    ],
    "resolution_A": 2.3001
   },
-  "3UPV": {
+  "3URI": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [],
-   "resolution_A": 1.6
+   "resolution_A": 2.1
   },
   "3UTU": {
    "exists": true,
@@ -22070,63 +22194,46 @@
    ],
    "resolution_A": 1.55
   },
-  "3UWK": {
+  "3UUO": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "0DF",
-    "MG"
+    "0CV",
+    "MG",
+    "PO4",
+    "ZN"
    ],
-   "resolution_A": 1.91
+   "resolution_A": 2.11
   },
-  "3VD4": {
+  "3WTJ": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "TH4"
+   ],
+   "resolution_A": 2.24
+  },
+  "3WZ8": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
     "DMS",
-    "IPT",
-    "MG",
-    "NA"
+    "IXV",
+    "PEG"
    ],
-   "resolution_A": 2.0
+   "resolution_A": 1.45
   },
-  "3VF5": {
+  "3ZDG": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "031",
-    "ACT",
-    "CL",
-    "GOL",
-    "NA"
-   ],
-   "resolution_A": 1.25
-  },
-  "3VHE": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "42Q"
-   ],
-   "resolution_A": 1.55
-  },
-  "3VRI": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "1KX",
-    "SO4"
-   ],
-   "resolution_A": 1.6
-  },
-  "3WMC": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
+    "1PE",
     "NAG",
-    "NF6"
+    "PEG",
+    "SO4",
+    "XRX"
    ],
-   "resolution_A": 2.095
+   "resolution_A": 2.48
   },
   "3ZSO": {
    "exists": true,
@@ -22139,21 +22246,37 @@
    ],
    "resolution_A": 1.75
   },
-  "3ZYX": {
+  "3ZSX": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "FAD",
-    "MBT"
+    "ACT",
+    "EDO",
+    "GOL",
+    "N44",
+    "SO4"
    ],
-   "resolution_A": 2.2
+   "resolution_A": 1.95
   },
-  "4AGM": {
+  "3ZT2": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "P86",
-    "ZN"
+    "ACT",
+    "SO4",
+    "ZT2"
+   ],
+   "resolution_A": 1.7
+  },
+  "4ABG": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "91B",
+    "CA",
+    "CL",
+    "EDO",
+    "SO4"
    ],
    "resolution_A": 1.52
   },
@@ -22221,6 +22344,16 @@
    ],
    "resolution_A": 1.7
   },
+  "4CIW": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "NA",
+    "SO4",
+    "XH2"
+   ],
+   "resolution_A": 2.2
+  },
   "4CP4": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22238,6 +22371,15 @@
     "HEM"
    ],
    "resolution_A": 2.11
+  },
+  "4CR9": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "OTW",
+    "SO4"
+   ],
+   "resolution_A": 1.7
   },
   "4CRA": {
    "exists": true,
@@ -22258,6 +22400,28 @@
    ],
    "resolution_A": 1.6
   },
+  "4DDH": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "EDO",
+    "EOH",
+    "GOL",
+    "MS0"
+   ],
+   "resolution_A": 2.07
+  },
+  "4DDK": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "0HN",
+    "EDO",
+    "EOH",
+    "GOL"
+   ],
+   "resolution_A": 1.75
+  },
   "4DE1": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22276,14 +22440,34 @@
    ],
    "resolution_A": 1.4
   },
-  "4DJP": {
+  "4DE3": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "M73",
-    "PO4"
+    "DMS",
+    "DN8"
    ],
-   "resolution_A": 1.4
+   "resolution_A": 1.44
+  },
+  "4DJV": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "0KM",
+    "TLA"
+   ],
+   "resolution_A": 1.73
+  },
+  "4DLD": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "CL",
+    "GOL",
+    "SO4",
+    "TZG"
+   ],
+   "resolution_A": 2.0
   },
   "4DLI": {
    "exists": true,
@@ -22302,6 +22486,14 @@
    ],
    "resolution_A": 1.86
   },
+  "4E6Q": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "0NV"
+   ],
+   "resolution_A": 1.948
+  },
   "4EA2": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22311,6 +22503,22 @@
     "SRT"
    ],
    "resolution_A": 2.05
+  },
+  "4EKY": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "D1J"
+   ],
+   "resolution_A": 2.45
+  },
+  "4EO8": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "0S3"
+   ],
+   "resolution_A": 1.798
   },
   "4EOR": {
    "exists": true,
@@ -22347,13 +22555,18 @@
    ],
    "resolution_A": 1.93
   },
-  "4GAM": {
+  "4F9W": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "FE"
+    "ACT",
+    "BME",
+    "GG5",
+    "GOL",
+    "LM4",
+    "ZN"
    ],
-   "resolution_A": 2.902
+   "resolution_A": 2.0
   },
   "4GFM": {
    "exists": true,
@@ -22369,14 +22582,6 @@
    "nonpolymer_comp_ids": [
     "0GH",
     "LPD"
-   ],
-   "resolution_A": 2.0
-  },
-  "4GIH": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "0X5"
    ],
    "resolution_A": 2.0
   },
@@ -22419,12 +22624,6 @@
    ],
    "resolution_A": 1.74
   },
-  "4HJR": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [],
-   "resolution_A": 2.5
-  },
   "4HTC": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22441,14 +22640,22 @@
    ],
    "resolution_A": 2.3
   },
-  "4IQJ": {
+  "4IH5": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "MG",
+    "12R"
+   ],
+   "resolution_A": 1.9
+  },
+  "4IH7": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "1ER",
     "ZN"
    ],
-   "resolution_A": 3.2
+   "resolution_A": 2.3
   },
   "4IVB": {
    "exists": true,
@@ -22494,6 +22701,16 @@
     "SO4"
    ],
    "resolution_A": 1.73
+  },
+  "4J3L": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "AJ5",
+    "SO4",
+    "ZN"
+   ],
+   "resolution_A": 2.09
   },
   "4JFS": {
    "exists": true,
@@ -22551,29 +22768,6 @@
    ],
    "resolution_A": 2.4
   },
-  "4KAW": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "CD"
-   ],
-   "resolution_A": 2.5
-  },
-  "4KEL": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [],
-   "resolution_A": 1.148
-  },
-  "4KNE": {
-   "exists": true,
-   "experimental_method": "X-ray",
-   "nonpolymer_comp_ids": [
-    "1CY",
-    "ATR"
-   ],
-   "resolution_A": 2.0
-  },
   "4KZ6": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22593,6 +22787,70 @@
    ],
    "resolution_A": 2.25
   },
+  "4KZU": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "A73",
+    "GOL",
+    "SO4",
+    "ZN"
+   ],
+   "resolution_A": 2.1
+  },
+  "4LLX": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "5ZE",
+    "NI"
+   ],
+   "resolution_A": 1.75
+  },
+  "4LZS": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "L46"
+   ],
+   "resolution_A": 2.2
+  },
+  "4M0Y": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "M0Y"
+   ],
+   "resolution_A": 1.7
+  },
+  "4M0Z": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "M0Z"
+   ],
+   "resolution_A": 2.0
+  },
+  "4MGD": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "27N",
+    "EDO",
+    "GOL"
+   ],
+   "resolution_A": 1.9
+  },
+  "4MME": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "29Q",
+    "BOG",
+    "NA"
+   ],
+   "resolution_A": 2.5
+  },
   "4N7H": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22610,6 +22868,37 @@
    ],
    "resolution_A": 2.3
   },
+  "4OGJ": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "2TA",
+    "EDO"
+   ],
+   "resolution_A": 1.65
+  },
+  "4OWM": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3F0",
+    "GOL",
+    "IMD",
+    "MG",
+    "PRP"
+   ],
+   "resolution_A": 1.99
+  },
+  "4PCS": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "2M7",
+    "IMD",
+    "SO4"
+   ],
+   "resolution_A": 1.77
+  },
   "4PNP": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22617,6 +22906,24 @@
     "PO4"
    ],
    "resolution_A": 1.8
+  },
+  "4QAC": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "KK3",
+    "NAG",
+    "PO4"
+   ],
+   "resolution_A": 2.1
+  },
+  "4QD6": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "30T"
+   ],
+   "resolution_A": 2.45
   },
   "4QXM": {
    "exists": true,
@@ -22627,13 +22934,13 @@
    ],
    "resolution_A": 2.196
   },
-  "4ROE": {
+  "4RFM": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [
-    "MG"
+    "3P6"
    ],
-   "resolution_A": 2.2
+   "resolution_A": 2.1
   },
   "4THN": {
    "exists": true,
@@ -22643,6 +22950,50 @@
    ],
    "resolution_A": 2.5
   },
+  "4TMN": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "0PK",
+    "CA",
+    "ZN"
+   ],
+   "resolution_A": 1.7
+  },
+  "4TWP": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "AXI",
+    "NA",
+    "NI"
+   ],
+   "resolution_A": 2.4
+  },
+  "4TY7": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "39F",
+    "EDO",
+    "SO4"
+   ],
+   "resolution_A": 2.09
+  },
+  "4U4S": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3C1",
+    "ACT",
+    "CL",
+    "GLU",
+    "GOL",
+    "PEG",
+    "SO4"
+   ],
+   "resolution_A": 1.9
+  },
   "4UYW": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22651,11 +23002,103 @@
    ],
    "resolution_A": 1.7
   },
+  "4W9C": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3JG"
+   ],
+   "resolution_A": 2.2
+  },
+  "4W9H": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3JF"
+   ],
+   "resolution_A": 2.1
+  },
+  "4W9I": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3JS"
+   ],
+   "resolution_A": 2.4
+  },
+  "4W9L": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3JJ"
+   ],
+   "resolution_A": 2.2
+  },
+  "4WIV": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3P2",
+    "EDO",
+    "GOL"
+   ],
+   "resolution_A": 1.56
+  },
+  "4X6P": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "3YU",
+    "CIT",
+    "GOL",
+    "NAG"
+   ],
+   "resolution_A": 1.93
+  },
   "4YBV": {
    "exists": true,
    "experimental_method": "X-ray",
    "nonpolymer_comp_ids": [],
    "resolution_A": 2.0
+  },
+  "5A7B": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "KMN",
+    "ZN"
+   ],
+   "resolution_A": 1.4
+  },
+  "5ABA": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "UL7",
+    "ZN"
+   ],
+   "resolution_A": 1.62
+  },
+  "5C28": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "4XV",
+    "MG",
+    "ZN"
+   ],
+   "resolution_A": 1.56
+  },
+  "5C2H": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "4PX",
+    "4XU",
+    "MG",
+    "ZN"
+   ],
+   "resolution_A": 2.09
   },
   "5CA2": {
    "exists": true,
@@ -22695,6 +23138,14 @@
    ],
    "resolution_A": 2.08
   },
+  "5DWR": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "5H7"
+   ],
+   "resolution_A": 2.0
+  },
   "5GDS": {
    "exists": true,
    "experimental_method": "X-ray",
@@ -22717,6 +23168,16 @@
     "NAG"
    ],
    "resolution_A": 2.3
+  },
+  "5TMN": {
+   "exists": true,
+   "experimental_method": "X-ray",
+   "nonpolymer_comp_ids": [
+    "0PJ",
+    "CA",
+    "ZN"
+   ],
+   "resolution_A": 1.6
   },
   "5TTR": {
    "exists": true,
