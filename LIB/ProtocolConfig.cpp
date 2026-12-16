@@ -185,6 +185,15 @@ ProtocolConfig ProtocolConfig::from_env() {
         cfg.report_T = static_cast<float>(*v);
     }
 
+    // Default false: an unset or empty FLEXAIDDS_DSVIB must reproduce every
+    // stored arm. env_truthy_int routes through atoi, so "0", "0.0", " 0",
+    // "0\n", "off", "OFF", "false", "FALSE", "no" all read 0 -> OFF. Known
+    // limitation shared with every gate on this helper: word-truthy values
+    // ("true"/"yes"/"on") also read as OFF. That direction is the safe one --
+    // a false OFF reproduces the control arm, a false ON silently changes the
+    // objective and poisons results while every log still looks clean.
+    cfg.dsvib_mode = env_truthy_int("FLEXAIDDS_DSVIB", false);
+
     if (const char* e = env_raw("FLEXAIDDS_DATA_DIR")) {
         if (e[0] != '\0') cfg.data_dir = e;
     }
