@@ -222,13 +222,14 @@ void rescore_pool_mode(FA_Global* FA, VC_Global* VC, atom* atoms,
         // day to disbelieve. A few dropped hydrogens are tolerable; a
         // different protein is not, and the two are separable by how MUCH of
         // the receptor failed to map.
+        // The decision itself lives in rescore_pool.h so the unit tests
+        // exercise THIS predicate, not a reimplementation of it.
         const int rec_slots = fa;                 // ligand occupies [fa..la]
         int rec_matched = 0;
-        for (int i = 0; i < fa; ++i)
-            if (mask[static_cast<size_t>(i)]) ++rec_matched;
+        const double rec_cov = flexaids::receptor_coverage_fraction(
+            mask.data(), rec_slots, &rec_matched);
         if (rec_slots > 0) {
-            const double rec_cov = static_cast<double>(rec_matched) / rec_slots;
-            if (rec_cov < 0.90) {
+            if (flexaids::receptor_coverage_is_foreign(rec_cov)) {
                 ++refused;
                 std::fprintf(stderr,
                     "[RESCORE] REFUSE %s: receptor coverage %.1f%% "

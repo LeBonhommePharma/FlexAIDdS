@@ -139,6 +139,41 @@ inline bool load_complex_coor_from_pdb(const char* pdb_path,
     return true;
 }
 
+/// Minimum fraction of RECEPTOR coordinate slots a pose file must fill to be
+/// scored. Above this, a shortfall is consistent with united-atom hydrogens
+/// the prep layer dropped; below it, the file is not this target's.
+inline constexpr double kReceptorCoverageFloor = 0.90;
+
+/// Fraction of receptor slots [0, n_receptor_slots) that the pose file filled.
+///
+/// Separated from rescore_pool_mode() so the refusal decision is unit-testable
+/// without engine state (tests/test_rescore_pool_loader.cpp). A ligand-only
+/// system (no receptor slots) cannot be judged by coverage at all and reports
+/// 1.0, so it is never refused on this basis. A null mask reports 0.0 and is
+/// therefore refused -- fail-closed, matching the rest of this file.
+inline double receptor_coverage_fraction(const unsigned char* match_mask,
+                                         int n_receptor_slots,
+                                         int* out_matched = nullptr)
+{
+    if (out_matched) *out_matched = 0;
+    if (n_receptor_slots <= 0) return 1.0;
+    if (!match_mask) return 0.0;
+    int matched = 0;
+    for (int i = 0; i < n_receptor_slots; ++i)
+        if (match_mask[i]) ++matched;
+    if (out_matched) *out_matched = matched;
+    return static_cast<double>(matched) / n_receptor_slots;
+}
+
+/// True when receptor coverage is too low to be explained by dropped
+/// hydrogens: the pose belongs to a different receptor, or to a serial
+/// numbering that is not the loaded target's. Coverage exactly AT the floor
+/// is accepted.
+inline bool receptor_coverage_is_foreign(double coverage)
+{
+    return coverage < kReceptorCoverageFloor;
+}
+
 } // namespace flexaids
 
 /// Score every pose in the FLEXAIDDS_RESCORE_POOL pool with the exact

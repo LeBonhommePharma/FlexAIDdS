@@ -122,7 +122,8 @@ struct ClearProtocolEnv {
         , elect_soft_t("FLEXAIDDS_ELECTION_SOFT_T", nullptr)
         , elect_v135("FLEXAIDDS_ELECTION_V135", nullptr)
         , elect_tau("FLEXAIDDS_ELECTION_SCORE_TAU", nullptr)
-        , elect_sing("FLEXAIDDS_ELECTION_INCLUDE_SINGLETONS", nullptr) {}
+        , elect_sing("FLEXAIDDS_ELECTION_INCLUDE_SINGLETONS", nullptr)
+        , dsvib("FLEXAIDDS_DSVIB", nullptr) {}
 
     ScopedEnv seed_base, restarts, parallel, max_conc, vct_r0, vct_norm, vct_ew,
               sharing, boom, n_elite, shannon, fitness_model, thermo, t_eff, tencom,
@@ -133,7 +134,7 @@ struct ClearProtocolEnv {
               native_o, use_dp, ignore, thermo_csv, hbond, no_sec, bench,
               t_hot, instream, chain, smfree, force_cf, classic, ent_w, div_m,
               elect_shannon, elect_softbeta, elect_legacy_zh, elect_soft_t,
-              elect_v135, elect_tau, elect_sing;
+              elect_v135, elect_tau, elect_sing, dsvib;
 };
 
 }  // namespace
@@ -155,6 +156,7 @@ TEST(ProtocolConfig, DefaultsMatchHistoricalFallbacks) {
     EXPECT_FALSE(e.use_shannon);
     EXPECT_EQ(e.fitness_model, "SMFREE");
     EXPECT_FALSE(e.thermo_enabled);
+    EXPECT_FALSE(e.dsvib_mode);
     EXPECT_FLOAT_EQ(e.t_eff, 0.596f);
     EXPECT_FLOAT_EQ(e.tencom_scale, 1.0f);
     EXPECT_TRUE(e.data_dir.empty());
@@ -626,4 +628,46 @@ TEST(RunReceipt, WriteReceiptFiles) {
     EXPECT_NE(body.find("\"protocol_config\":"), std::string::npos);
 
     fs::remove_all(tmp);
+}
+
+// ── FLEXAIDDS_DSVIB gate — regression for the 2026-11-21 fix ────────────────
+// The gate was a hand-rolled strcmp in top.cpp against exactly "0", "off" and
+// "false", so every OTHER off-spelling enabled the ligand -T*dS_vib term and
+// silently changed the objective. The trailing newline is the case that bites
+// in practice: FLEXAIDDS_DSVIB=$(cat flag) carries "0\n".
+
+TEST(ProtocolConfig, DsvibGateReadsEveryOffSpellingAsOff) {
+    ClearProtocolEnv clear;
+    EXPECT_FALSE(flexaids::ProtocolConfig::from_env().dsvib_mode)
+        << "unset FLEXAIDDS_DSVIB must reproduce the control arm";
+
+    for (const char* off : {"", "0", "0.0", " 0", "0\n", "0\r\n", "00",
+                            "off", "OFF", "Off", "false", "False", "FALSE",
+                            "no", "n", "N"}) {
+        ScopedEnv g("FLEXAIDDS_DSVIB", off);
+        EXPECT_FALSE(flexaids::ProtocolConfig::from_env().dsvib_mode)
+            << "FLEXAIDDS_DSVIB=[" << off << "] must read OFF";
+    }
+}
+
+TEST(ProtocolConfig, DsvibGateStillEnablesOnNumericTruth) {
+    ClearProtocolEnv clear;
+    for (const char* on : {"1", "2", "-1", " 1", "1\n"}) {
+        ScopedEnv g("FLEXAIDDS_DSVIB", on);
+        EXPECT_TRUE(flexaids::ProtocolConfig::from_env().dsvib_mode)
+            << "FLEXAIDDS_DSVIB=[" << on << "] must read ON";
+    }
+}
+
+// Pinned limitation, not an aspiration. env_truthy_int routes through atoi, so
+// word-truthy values read OFF — documented at the call site. This test exists
+// so that behaviour cannot drift unnoticed: teach the helper to parse words
+// and this fails, forcing the change to be deliberate.
+TEST(ProtocolConfig, DsvibWordTruthyReadsOffByDesign) {
+    ClearProtocolEnv clear;
+    for (const char* word : {"true", "TRUE", "yes", "on", "ON"}) {
+        ScopedEnv g("FLEXAIDDS_DSVIB", word);
+        EXPECT_FALSE(flexaids::ProtocolConfig::from_env().dsvib_mode)
+            << "FLEXAIDDS_DSVIB=[" << word << "] reads OFF via atoi, by design";
+    }
 }

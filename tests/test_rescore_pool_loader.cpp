@@ -24,6 +24,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unordered_map>
+#include <vector>
 
 namespace {
 
@@ -288,4 +289,104 @@ TEST(RescorePoolLoader, UnreadableFileFailsClosed)
         path.c_str(), m, coor, &matched, &skipped));
     EXPECT_EQ(matched, 0);
     ::chmod(path.c_str(), 0644);  // allow removal on teardown
+}
+
+// ── Receptor identity — regression for the 2026-11-21 wrong-grid incident ───
+// A pose file belonging to a DIFFERENT target maps cleanly onto this
+// receptor's slots as long as its ligand serials fill, because the mapping key
+// is only an integer. matched/skipped then look perfect and the CF comes back
+// enormous-but-plausible. The separable signal is how much of the RECEPTOR
+// failed to map, which is exactly what this predicate measures.
+
+TEST(ReceptorCoverage, DroppedUnitedAtomHydrogensStillScore)
+{
+    std::vector<unsigned char> mask(1000, 1);
+    for (int i = 0; i < 40; ++i) mask[i] = 0;              // 96.0% present
+    int matched = -1;
+    const double cov =
+        flexaids::receptor_coverage_fraction(mask.data(), 1000, &matched);
+    EXPECT_EQ(matched, 960);
+    EXPECT_DOUBLE_EQ(cov, 0.96);
+    EXPECT_FALSE(flexaids::receptor_coverage_is_foreign(cov));
+}
+
+TEST(ReceptorCoverage, ForeignReceptorIsRefused)
+{
+    std::vector<unsigned char> mask(1000, 0);
+    for (int i = 0; i < 37; ++i) mask[i] = 1;              // 3.7% present
+    int matched = -1;
+    const double cov =
+        flexaids::receptor_coverage_fraction(mask.data(), 1000, &matched);
+    EXPECT_EQ(matched, 37);
+    EXPECT_TRUE(flexaids::receptor_coverage_is_foreign(cov));
+}
+
+TEST(ReceptorCoverage, FloorIsInclusiveAndTight)
+{
+    std::vector<unsigned char> at(100, 0);
+    for (int i = 0; i < 90; ++i) at[i] = 1;                // exactly the floor
+    EXPECT_FALSE(flexaids::receptor_coverage_is_foreign(
+        flexaids::receptor_coverage_fraction(at.data(), 100)));
+
+    std::vector<unsigned char> below(1000, 0);
+    for (int i = 0; i < 899; ++i) below[i] = 1;            // 0.899
+    EXPECT_TRUE(flexaids::receptor_coverage_is_foreign(
+        flexaids::receptor_coverage_fraction(below.data(), 1000)));
+}
+
+TEST(ReceptorCoverage, LigandOnlySystemIsNotJudgedByCoverage)
+{
+    unsigned char none = 0;
+    EXPECT_DOUBLE_EQ(flexaids::receptor_coverage_fraction(&none, 0), 1.0);
+    EXPECT_FALSE(flexaids::receptor_coverage_is_foreign(
+        flexaids::receptor_coverage_fraction(&none, 0)));
+}
+
+TEST(ReceptorCoverage, NullMaskFailsClosed)
+{
+    EXPECT_DOUBLE_EQ(flexaids::receptor_coverage_fraction(nullptr, 500), 0.0);
+    EXPECT_TRUE(flexaids::receptor_coverage_is_foreign(
+        flexaids::receptor_coverage_fraction(nullptr, 500)));
+}
+
+// End-to-end through the REAL loader: ligand complete, receptor foreign.
+// This is the file shape that passed the old ligand-only guard.
+TEST(ReceptorCoverage, EndToEndForeignPoseFileIsDetectedAfterLoad)
+{
+    // This target numbers its receptor 1..10 and its ligand 100..101.
+    // The pose file carries the ligand at the SAME serials, but numbers its
+    // receptor 9001.. — another target's numbering.
+    std::string pdb;
+    for (int s = 9001; s <= 9010; ++s) {
+        char line[160];
+        std::snprintf(line, sizeof(line),
+            "ATOM  %5d  CA  ALA A  42    %8.3f%8.3f%8.3f  1.00  0.00           C\n",
+            s, 1.0, 2.0, 3.0);
+        pdb += line;
+    }
+    pdb += "HETATM  100  C1  LIG B   1      -7.000   8.000   9.000  1.00  0.00           C\n";
+    pdb += "HETATM  101  O1  LIG B   1     -10.000 -11.000  12.000  1.00  0.00           O\n";
+
+    std::unordered_map<int,int> m;
+    for (int s = 1; s <= 10; ++s) m[s] = s - 1;            // receptor slots 0..9
+    m[100] = 10; m[101] = 11;                              // ligand slots 10,11
+
+    const std::string path = write_temp("rescore_foreign_receptor.pdb", pdb);
+    float coor[12 * 3] = {};
+    unsigned char mask[12] = {};
+    int matched = -1, skipped = -1;
+    ASSERT_TRUE(flexaids::load_complex_coor_from_pdb(
+        path.c_str(), m, coor, &matched, &skipped, mask));
+
+    // The ligand mapped cleanly, so the pre-fix guard would have scored this.
+    EXPECT_TRUE(mask[10]);
+    EXPECT_TRUE(mask[11]);
+    EXPECT_EQ(matched, 2);
+
+    int rec_matched = -1;
+    const double cov =
+        flexaids::receptor_coverage_fraction(mask, 10, &rec_matched);
+    EXPECT_EQ(rec_matched, 0);
+    EXPECT_DOUBLE_EQ(cov, 0.0);
+    EXPECT_TRUE(flexaids::receptor_coverage_is_foreign(cov));
 }
