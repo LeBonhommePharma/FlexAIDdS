@@ -2,6 +2,19 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <!-- /FlexAIDdS/ hands off to the one canonical page, https://thebonhomme.com/flexaid-ds/ (LP, 2026-12-17).
+       This repo's gh-pages is mounted at thebonhomme.com/FlexAIDdS/ and shadows the site repo there,
+       so the hand-off has to live here. Only on the two published hosts: a local preview of
+       site/FlexAIDdS/ still renders the page. The stat markers below stay in the HTML, so
+       update_site_stats.py and verify_live_site_stats.py are unchanged. -->
+  <script>
+  (function () {
+    var h = location.hostname;
+    if (h === 'thebonhomme.com' || h === 'www.thebonhomme.com' || h === 'lebonhommepharma.github.io') {
+      location.replace('https://thebonhomme.com/flexaid-ds/' + location.search + location.hash);
+    }
+  })();
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>FlexAIDΔS — Open-Source Molecular Docking · Le Bonhomme Pharma</title>
   <meta name="description" content="FlexAIDΔS — open-source molecular docking engine (Apache 2.0). Genetic-algorithm search; poses ranked by a Voronoi contact function; optional entropy terms. No validated success rate is published.">
@@ -9,12 +22,12 @@
   <meta name="color-scheme" content="dark light">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <link rel="canonical" href="https://thebonhomme.com/FlexAIDdS/">
+  <link rel="canonical" href="https://thebonhomme.com/flexaid-ds/">
 
   <meta property="og:title" content="FlexAIDΔS — Open-Source Molecular Docking Engine">
   <meta property="og:description" content="Genetic-algorithm search with a Voronoi contact-function score; optional entropy terms. Publishes no validated success rate.">
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://thebonhomme.com/FlexAIDdS/">
+  <meta property="og:url" content="https://thebonhomme.com/flexaid-ds/">
   <meta property="og:locale" content="en_US">
   <meta property="og:site_name" content="FlexAIDΔS">
   <meta name="twitter:card" content="summary_large_image">
@@ -45,7 +58,7 @@
   <!-- Semantic markers patched by scripts/update_site_stats.py on every cron run.
        DO NOT remove or rename these spans. sections.jsx reads them at mount time
        to initialise the live commit count and language count in RepoStatsSection. -->
-  <span id="stat-commits" hidden>2730</span>
+  <span id="stat-commits" hidden>2732</span>
   <span id="stat-langs" hidden>18</span>
   <span id="stat-stars" hidden>11</span>
   <span id="last-updated" hidden>2026-12-17</span>
