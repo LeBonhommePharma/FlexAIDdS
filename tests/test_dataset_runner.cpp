@@ -2468,3 +2468,66 @@ TEST(PredictedDGContract, CfFallbackNeverLooksLikeExperimentalBind) {
     EXPECT_FALSE(from_cf.has_free_energy);
     EXPECT_TRUE(from_cf.cf_fallback);
 }
+
+// =============================================================================
+// FLEXAIDDS_ONLY_CODES splitting (dataset::parse_only_codes)
+//
+// The gate trims what gets PREPARED, so a token that fails to match does not
+// narrow the run — it empties it. The failure then surfaces as an abort on 0
+// oracle binding sites, with the flag table still showing the code the caller
+// asked for, which reads as a missing site directory rather than a parse
+// problem. Same class of silent mismatch as the DSVIB gate on this branch.
+// =============================================================================
+
+TEST(OnlyCodesSplit, CarriageReturnSeparatesLikeAnyWhitespace)
+{
+    // The CRLF shapes: a code read from a file written on Windows, and a
+    // value exported by a Windows shell. The CR must not survive into the
+    // token — std::toupper leaves it alone, and "1HNN\r" matches no roster
+    // code, so the whole run prepares nothing.
+    for (const char* raw : {"1HNN\r\n", "1HNN\r", "\r\n1HNN\r\n", "1HNN \r"}) {
+        const auto got = dataset::parse_only_codes(raw);
+        ASSERT_EQ(got.size(), 1u) << "raw=[" << raw << "]";
+        EXPECT_EQ(*got.begin(), "1HNN")
+            << "raw=[" << raw << "] must yield a bare 1HNN";
+        EXPECT_EQ(got.count("1HNN"), 1u);
+    }
+}
+
+TEST(OnlyCodesSplit, CrlfSeparatedListKeepsEveryCode)
+{
+    const auto got = dataset::parse_only_codes("1HNN\r\n2BSM\r\n1P62\r\n");
+    EXPECT_EQ(got.size(), 3u);
+    EXPECT_EQ(got.count("1HNN"), 1u);
+    EXPECT_EQ(got.count("2BSM"), 1u);
+    EXPECT_EQ(got.count("1P62"), 1u);
+}
+
+TEST(OnlyCodesSplit, CommaSpaceTabAndNewlineStillSeparate)
+{
+    // The separators the pre-fix parser already honoured, pinned so the
+    // rewrite onto std::isspace did not drop any of them.
+    const auto got = dataset::parse_only_codes("1hnn,2bsm 1p62\t1sj0\n1gpk");
+    EXPECT_EQ(got.size(), 5u);
+    for (const char* c : {"1HNN", "2BSM", "1P62", "1SJ0", "1GPK"})
+        EXPECT_EQ(got.count(c), 1u) << "missing " << c;
+}
+
+TEST(OnlyCodesSplit, EmptyAndSeparatorOnlyValuesYieldNothing)
+{
+    // An empty set means "no filter" at the call site, which preserves the
+    // historical behaviour exactly. A value of only separators must land
+    // there too, not on a phantom empty code.
+    EXPECT_TRUE(dataset::parse_only_codes("").empty());
+    EXPECT_TRUE(dataset::parse_only_codes(nullptr).empty());
+    EXPECT_TRUE(dataset::parse_only_codes(" ").empty());
+    EXPECT_TRUE(dataset::parse_only_codes("\r\n").empty());
+    EXPECT_TRUE(dataset::parse_only_codes(",,, ,\t\r\n").empty());
+}
+
+TEST(OnlyCodesSplit, CaseIsFoldedAndDuplicatesCollapse)
+{
+    const auto got = dataset::parse_only_codes("1hnn,1HNN, 1Hnn\r\n");
+    EXPECT_EQ(got.size(), 1u);
+    EXPECT_EQ(*got.begin(), "1HNN");
+}

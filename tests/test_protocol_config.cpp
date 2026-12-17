@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include "EnvFlags.h"
 #include "ProtocolConfig.h"
 #include "RunReceipt.h"
 
@@ -652,22 +653,90 @@ TEST(ProtocolConfig, DsvibGateReadsEveryOffSpellingAsOff) {
 
 TEST(ProtocolConfig, DsvibGateStillEnablesOnNumericTruth) {
     ClearProtocolEnv clear;
-    for (const char* on : {"1", "2", "-1", " 1", "1\n"}) {
+    for (const char* on : {"1", " 1", "1\n", "1\r\n"}) {
         ScopedEnv g("FLEXAIDDS_DSVIB", on);
         EXPECT_TRUE(flexaids::ProtocolConfig::from_env().dsvib_mode)
             << "FLEXAIDDS_DSVIB=[" << on << "] must read ON";
     }
 }
 
-// Pinned limitation, not an aspiration. env_truthy_int routes through atoi, so
-// word-truthy values read OFF — documented at the call site. This test exists
-// so that behaviour cannot drift unnoticed: teach the helper to parse words
-// and this fails, forcing the change to be deliberate.
-TEST(ProtocolConfig, DsvibWordTruthyReadsOffByDesign) {
+// "2" and "-1" read ON under atoi and read as the DEFAULT under
+// flexaids::env_bool, which recognises 0/1 and the words and falls back on
+// anything else. That is a deliberate narrowing: the registry
+// (flexaidds_flags.cpp) has always parsed this gate with env_bool_str, so
+// under atoi the two layers disagreed about "2" exactly as they disagreed
+// about "true". They now agree, and they agree on OFF -- the documented
+// fallback for an unrecognised value, and the arm every stored run
+// reproduces. No script in this repo sets the gate to a bare integer other
+// than through $(cat flag), which holds 0 or 1.
+TEST(ProtocolConfig, DsvibOddIntegersFallBackToTheDefaultInBothLayers) {
     ClearProtocolEnv clear;
-    for (const char* word : {"true", "TRUE", "yes", "on", "ON"}) {
-        ScopedEnv g("FLEXAIDDS_DSVIB", word);
+    for (const char* odd : {"2", "-1", "00", "1.0"}) {
+        ScopedEnv g("FLEXAIDDS_DSVIB", odd);
         EXPECT_FALSE(flexaids::ProtocolConfig::from_env().dsvib_mode)
-            << "FLEXAIDDS_DSVIB=[" << word << "] reads OFF via atoi, by design";
+            << "FLEXAIDDS_DSVIB=[" << odd << "] must fall back to the default";
+        EXPECT_FALSE(flexaids::env_bool("FLEXAIDDS_DSVIB", false))
+            << "the registry's parser must agree on [" << odd << "]";
     }
+}
+
+// Was DsvibWordTruthyReadsOffByDesign, which pinned atoi's word-blindness as
+// the safe direction. It was not safe. FLEXAIDDS_DSVIB is a REGISTERED gate
+// and the registry parses it with flexaids::env_bool_str, which reads these
+// words as ON -- so FLEXAIDDS_DSVIB=true reported the gate active in the flag
+// table while the engine ran the control objective. A disagreement between
+// what the record says and what the run did is the exact failure this branch
+// exists to close, so the engine now reads the same words.
+TEST(ProtocolConfig, DsvibWordTruthyEnablesTheGate) {
+    ClearProtocolEnv clear;
+    for (const char* word : {"true", "TRUE", "True", "yes", "YES",
+                             "on", "ON", " on ", "true\n"}) {
+        ScopedEnv g("FLEXAIDDS_DSVIB", word);
+        EXPECT_TRUE(flexaids::ProtocolConfig::from_env().dsvib_mode)
+            << "FLEXAIDDS_DSVIB=[" << word << "] must read ON";
+    }
+}
+
+// The guard itself: for every spelling, the engine's view and the flag
+// registry's view of this gate must be the SAME. This is the invariant, not
+// the particular verdict -- change either parser alone and this fails.
+TEST(ProtocolConfig, DsvibEngineAndRegistryAgreeOnEverySpelling) {
+    ClearProtocolEnv clear;
+    for (const char* v : {"", "0", "1", "2", "-1", "00", " 0", " 1",
+                          "0\n", "1\n", "0\r\n", "1\r\n",
+                          "off", "OFF", "Off", "false", "FALSE", "no", "N",
+                          "true", "TRUE", "yes", "YES", "on", "ON",
+                          "1.0", "0.0", "maybe", "junk"}) {
+        ScopedEnv g("FLEXAIDDS_DSVIB", v);
+        const bool engine = flexaids::ProtocolConfig::from_env().dsvib_mode;
+        const bool registry = flexaids::env_bool("FLEXAIDDS_DSVIB", false);
+        EXPECT_EQ(engine, registry)
+            << "FLEXAIDDS_DSVIB=[" << v << "]: engine says "
+            << (engine ? "ON" : "OFF") << ", registry says "
+            << (registry ? "ON" : "OFF")
+            << " -- the run and its own flag record would disagree";
+    }
+}
+
+// The receipt has to be able to tell the two arms apart. RunReceipt.cpp
+// embeds ProtocolConfig::to_json() verbatim, so a field missing there is a
+// field missing from RUN_RECEIPT.json, and an entropy-term run serialised
+// identically to a control run.
+TEST(ProtocolConfig, DsvibModeSurvivesTheJsonRoundTrip) {
+    for (const bool want : {false, true}) {
+        flexaids::ProtocolConfig cfg = flexaids::ProtocolConfig::defaults();
+        cfg.dsvib_mode = want;
+        const std::string js = cfg.to_json();
+        EXPECT_NE(js.find("\"dsvib_mode\""), std::string::npos)
+            << "dsvib_mode must appear in the serialised protocol";
+        EXPECT_EQ(flexaids::ProtocolConfig::from_json(js).dsvib_mode, want);
+    }
+
+    // And the two arms must not serialise to the same bytes.
+    flexaids::ProtocolConfig off = flexaids::ProtocolConfig::defaults();
+    flexaids::ProtocolConfig on = flexaids::ProtocolConfig::defaults();
+    on.dsvib_mode = true;
+    EXPECT_NE(off.to_json(), on.to_json())
+        << "a control run and a -T*dS_vib run must be distinguishable in the "
+           "stored receipt";
 }

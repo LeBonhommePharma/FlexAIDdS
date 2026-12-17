@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "ProtocolConfig.h"
+#include "EnvFlags.h"
 #include "json_value.h"
 
 #include <algorithm>
@@ -186,13 +187,23 @@ ProtocolConfig ProtocolConfig::from_env() {
     }
 
     // Default false: an unset or empty FLEXAIDDS_DSVIB must reproduce every
-    // stored arm. env_truthy_int routes through atoi, so "0", "0.0", " 0",
-    // "0\n", "off", "OFF", "false", "FALSE", "no" all read 0 -> OFF. Known
-    // limitation shared with every gate on this helper: word-truthy values
-    // ("true"/"yes"/"on") also read as OFF. That direction is the safe one --
-    // a false OFF reproduces the control arm, a false ON silently changes the
-    // objective and poisons results while every log still looks clean.
-    cfg.dsvib_mode = env_truthy_int("FLEXAIDDS_DSVIB", false);
+    // stored arm. flexaids::env_bool accepts 1/true/yes/on and 0/false/no/off
+    // case-insensitively, trims surrounding whitespace, and falls back to the
+    // default on anything it does not recognise -- so "0", "0.0", " 0", "0\n",
+    // "off", "OFF", "false", "FALSE", "no" all read OFF, and an unparseable
+    // value cannot flip the arm.
+    //
+    // This deliberately does NOT use env_truthy_int (atoi), which reads
+    // "true"/"yes"/"on" as 0 -> OFF. That looked like the safe direction --
+    // a false OFF reproduces the control arm -- but it is not, because
+    // FLEXAIDDS_DSVIB is a REGISTERED gate (flexaidds_flags.cpp) and the
+    // registry parses it with flexaids::env_bool_str. Under atoi the two
+    // layers disagreed: FLEXAIDDS_DSVIB=true made the registry report the
+    // gate requested AND active, print it in the flag table and stamp it into
+    // the run's flag record, while the engine ran the control objective. That
+    // is the silent false number this guard exists to close, not an
+    // acceptable conservative default. Both layers now read the same word.
+    cfg.dsvib_mode = flexaids::env_bool("FLEXAIDDS_DSVIB", false);
 
     if (const char* e = env_raw("FLEXAIDDS_DATA_DIR")) {
         if (e[0] != '\0') cfg.data_dir = e;
@@ -410,6 +421,11 @@ std::string ProtocolConfig::to_json() const {
     json_bool(o, "thermo_enabled", thermo_enabled);
     o << "\"t_eff\":" << t_eff << ',';
     o << "\"tencom_scale\":" << tencom_scale << ',';
+    // RUN_RECEIPT.json embeds this object. Without dsvib_mode a receipt
+    // cannot tell a run carrying the -T*dS_vib term from a control run:
+    // both serialised identically, so the two arms were indistinguishable
+    // in the stored record.
+    json_bool(o, "dsvib_mode", dsvib_mode);
     o << "\"data_dir\":\"" << json_escape(data_dir) << "\",";
     o << "\"oracle_site_dir\":\"" << json_escape(oracle_site_dir) << "\",";
     o << "\"oracle_site\":\"" << json_escape(oracle_site) << "\",";
@@ -517,6 +533,8 @@ ProtocolConfig ProtocolConfig::from_json(const std::string& json_text) {
         cfg.t_eff = root["t_eff"].as_float(0.596f);
     if (!root["tencom_scale"].is_null())
         cfg.tencom_scale = root["tencom_scale"].as_float(1.0f);
+    if (!root["dsvib_mode"].is_null())
+        cfg.dsvib_mode = root["dsvib_mode"].as_bool(false);
     if (!root["data_dir"].is_null())
         cfg.data_dir = root["data_dir"].as_string("");
     if (!root["oracle_site_dir"].is_null())

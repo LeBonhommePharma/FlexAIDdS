@@ -4797,20 +4797,7 @@ std::vector<DatasetEntry> DatasetRunner::fetch_astex() {
     // Empty or unset preserves the historical behaviour exactly.
     std::set<std::string> only_prep;
     if (const char* oc = std::getenv("FLEXAIDDS_ONLY_CODES")) {
-        std::string tok;
-        for (const char* p = oc; ; ++p) {
-            if (*p == ',' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\0') {
-                if (!tok.empty()) {
-                    for (auto& ch : tok) ch = static_cast<char>(std::toupper(
-                        static_cast<unsigned char>(ch)));
-                    only_prep.insert(tok);
-                    tok.clear();
-                }
-                if (*p == '\0') break;
-            } else {
-                tok.push_back(*p);
-            }
-        }
+        only_prep = parse_only_codes(oc);
         if (!only_prep.empty()) {
             std::cout << "  FLEXAIDDS_ONLY_CODES: preparing " << only_prep.size()
                       << " of " << codes.size() << " codes\n";
@@ -4904,8 +4891,15 @@ std::vector<DatasetEntry> DatasetRunner::fetch_astex() {
         // indistinguishable from not having set it at all.
         fprintf(stderr, "[FATAL] Astex benchmark launched with 0 oracle binding sites "
                         "(%zu entries prepared). Aborting.\n", entries.size());
-        if (!codes.empty()) {
-            const std::string probe = codes.front();
+        // Probe a code that was actually PREPARED, not codes.front(). With
+        // FLEXAIDDS_ONLY_CODES set, codes still holds the whole roster, so
+        // the front entry is usually a target the caller never asked for --
+        // and the operator then goes hunting for a site file that was never
+        // supposed to exist. Fall back to the roster only when nothing was
+        // prepared at all.
+        if (!entries.empty() || !codes.empty()) {
+            const std::string probe =
+                entries.empty() ? codes.front() : entries.front().pdb_id;
             fprintf(stderr, "  looked for, e.g. for %s:\n", probe.c_str());
             fprintf(stderr, "    1. <cache entry dir>/%s_binding_site.pdb   (primary)\n",
                     probe.c_str());
@@ -6042,15 +6036,22 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
     }
     if (flexaidds_bin.empty()) {
         // This check fires AFTER receptor preparation, ligand perception and
-        // binding-site resolution have all completed and logged success. The
-        // resulting trail looks like a docking failure and is not one, so the
-        // message has to carry enough to short-circuit that reading: say that
-        // nothing was docked, and name every path that was tried.
+        // binding-site resolution have run. The resulting trail looks like a
+        // docking failure and is not one, so the message has to carry enough
+        // to short-circuit that reading: say that nothing was docked, and
+        // name every path that was tried.
+        //
+        // It does NOT claim preparation succeeded. prepare_pdb_entry() leaves
+        // entry.ligand_path empty on a failed extract and only emits [WARN],
+        // so a run can reach here with some entries unprepared. Asserting
+        // success here would be a false statement of exactly the kind these
+        // guards exist to remove.
         std::string msg =
             "No FlexAID/FlexAIDdS docking executable found.\n"
-            "  NOTE: this is a launcher failure, not a docking failure. Receptor\n"
-            "  prep, ligand perception and site resolution above all SUCCEEDED;\n"
-            "  no target was docked and no result is implied by their output.\n";
+            "  NOTE: this is a launcher failure, not a docking failure. No\n"
+            "  target was docked and no result is implied by the receptor prep,\n"
+            "  ligand perception or site resolution logged above -- check those\n"
+            "  for [WARN] lines separately, they are not vouched for here.\n";
         if (candidates.empty()) {
             msg += "  no candidate paths were generated (FLEXAIDDS_BINARY, "
                    "FLEXAIDDS_BUILD and FLEXAIDDS_REPO are all unset, and the "
