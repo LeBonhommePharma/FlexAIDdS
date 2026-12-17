@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -91,6 +92,38 @@ inline std::string benchmark_set_name(BenchmarkSet s) {
 }
 
 /// Parse string to BenchmarkSet
+/// Split FLEXAIDDS_ONLY_CODES into an upper-cased set of PDB codes.
+///
+/// Separators are ',' and ANY whitespace, '\r' included. A value that reached
+/// the process through a CRLF file or a Windows shell ("1HNN\r\n") otherwise
+/// kept the CR inside the token; std::toupper leaves a CR alone, so the token
+/// matched no roster code, the run prepared NOTHING and then aborted on 0
+/// oracle sites -- while the flag table printed the requested code correctly.
+///
+/// Lives here, not inline in the prepare loop, so the tests exercise THIS
+/// splitter rather than a reimplementation of it.
+inline std::set<std::string> parse_only_codes(const char* raw) {
+    std::set<std::string> out;
+    if (raw == nullptr) return out;
+
+    std::string tok;
+    for (const char* p = raw; ; ++p) {
+        if (*p == ',' || *p == '\0' ||
+            std::isspace(static_cast<unsigned char>(*p))) {
+            if (!tok.empty()) {
+                for (auto& ch : tok) ch = static_cast<char>(std::toupper(
+                    static_cast<unsigned char>(ch)));
+                out.insert(tok);
+                tok.clear();
+            }
+            if (*p == '\0') break;
+        } else {
+            tok.push_back(*p);
+        }
+    }
+    return out;
+}
+
 inline std::optional<BenchmarkSet> parse_benchmark_set(const std::string& name) {
     std::string lower = name;
     std::transform(lower.begin(), lower.end(), lower.begin(),

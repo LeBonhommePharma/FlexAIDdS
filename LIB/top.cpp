@@ -829,13 +829,15 @@ int main(int argc, char **argv){
 	// reproduces every stored arm bit-for-bit. Temperature is left at 0 here and
 	// filled from the RUN's configuration (config_parser.cpp) -- a 0 that survives
 	// to scoring makes the term refuse rather than assume a literal 300 K.
-	{
-		const char* dsv = std::getenv("FLEXAIDDS_DSVIB");
-		FA->dsvib_mode = (dsv != NULL && dsv[0] != '\0'
-		                  && std::strcmp(dsv, "0") != 0
-		                  && std::strcmp(dsv, "off") != 0
-		                  && std::strcmp(dsv, "false") != 0) ? 1 : 0;
-	}
+	// 2026-11-21: routed through ProtocolConfig (typed adapter), matching the
+	// hbond_weight pattern eighteen lines above. The hand-rolled strcmp this
+	// replaces compared against exactly "0"/"off"/"false", so every one of
+	//   "OFF"  "FALSE"  "False"  "no"  "n"  "0.0"  " 0"  "0\n"
+	// read as ENABLED. The trailing-newline case is the realistic kill:
+	// FLEXAIDDS_DSVIB=$(cat flag) turns the gate ON when the file says 0.
+	// Empty was already handled correctly by the dsv[0] != '\0' guard; the
+	// failure was the non-empty "off" idioms, not the empty one.
+	FA->dsvib_mode = flexaids::ProtocolConfig::from_env().dsvib_mode ? 1 : 0;
 	FA->dsvib_T_K=0.0f;
 
 	FA->useflexdee=0;

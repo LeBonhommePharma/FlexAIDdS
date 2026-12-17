@@ -50,6 +50,13 @@ struct ProtocolConfig {
     /// the harness side match, so an entropy arm is a protocol choice rather
     /// than a code edit. Mirrors vct_entropy_weight above deliberately.
     double tencom_weight{0.0};        ///< FLEXAIDDS_TENCOM_WEIGHT
+    /// Thermodynamic ligand -T*dS_vib gate. OFF unless explicitly truthy, so an
+    /// unset environment reproduces every stored arm bit-for-bit. Typed here
+    /// rather than read by hand in top.cpp: the hand-rolled strcmp it replaces
+    /// accepted only "0"/"off"/"false" as OFF, so "OFF", "FALSE", "no", "0.0",
+    /// " 0" and "0\n" all turned the gate ON. The last is the realistic one --
+    /// FLEXAIDDS_DSVIB=$(cat flag) carries a trailing newline.
+    bool dsvib_mode{false};           ///< FLEXAIDDS_DSVIB
     /// Niche-sharing exponent. nullopt → DatasetRunner uses pop-scaled 4.0.
     std::optional<double> sharing_alpha; ///< FLEXAIDDS_SHARING_ALPHA
     /// Boom inject fraction for legacy seed modes. nullopt → 1.0.

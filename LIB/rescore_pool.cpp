@@ -204,6 +204,63 @@ void rescore_pool_mode(FA_Global* FA, VC_Global* VC, atom* atoms,
                 basename_of(f).c_str(), matched, skipped, n_lig);
             continue;
         }
+
+        // ── Receptor identity, 2026-11-21 ────────────────────────────────────
+        // The ligand check above is deliberately permissive on the receptor
+        // side so a few united-atom hydrogens the prep layer dropped do not
+        // refuse a good pose. The gap that leaves: coordinates are mapped by
+        // PDB SERIAL, which is just an integer, so a pose file belonging to a
+        // DIFFERENT target maps cleanly onto this receptor's slots as long as
+        // its ligand slots fill. matched/skipped look perfect and the CF comes
+        // back enormous-but-plausible, with a wall term that barely varies
+        // across poses because the penalty is the receptor, not the ligand.
+        //
+        // MEASURED 2026-11-21: twelve 2BSM poses rescored to wal 137,918 to
+        // 139,384 -- a 1,500 spread on a 138,000 magnitude -- in a run whose
+        // grid cache was being written for a different target. The numbers
+        // were indistinguishable from a real scoring disagreement and cost a
+        // day to disbelieve. A few dropped hydrogens are tolerable; a
+        // different protein is not, and the two are separable by how MUCH of
+        // the receptor failed to map.
+        // The decision itself lives in rescore_pool.h so the unit tests
+        // exercise THIS predicate, not a reimplementation of it.
+        //
+        // The window is [1..fa-1], NOT [0..fa-1]. FlexAID atom slots are
+        // 1-based -- read_coor.cpp increments FA->atm_cnt BEFORE storing, and
+        // the loader here refuses any serial < 1 -- so mask[0] is never
+        // written by anything and counting it makes full coverage
+        // unreachable. Over a 1000-atom receptor that put the ceiling at
+        // 1000/1001 = 99.9% and, worse, turned 900 of 1000 mapped atoms into
+        // 900/1001 = 89.91%, which is below the 90% floor: a refusal of a
+        // pose that mapped 90.0% of the receptor. It failed CLOSED, so no
+        // foreign receptor ever got through on this, but it spent one atom
+        // of the hydrogen tolerance the floor exists to allow.
+        const int rec_slots = fa > 0 ? fa - 1 : 0;  // ligand occupies [fa..la]
+        int rec_matched = 0;
+        const double rec_cov = flexaids::receptor_coverage_fraction(
+            mask.data() + 1, rec_slots, &rec_matched);
+        if (rec_slots > 0) {
+            if (flexaids::receptor_coverage_is_foreign(rec_cov)) {
+                ++refused;
+                std::fprintf(stderr,
+                    "[RESCORE] REFUSE %s: receptor coverage %.1f%% "
+                    "(%d of %d slots). The ligand mapped cleanly, so this is "
+                    "not a truncated file -- it is a pose from a different "
+                    "receptor, or a serial numbering that does not belong to "
+                    "the loaded target. Scoring it would produce a large, "
+                    "near-constant wall term that reads like a real result.\n",
+                    basename_of(f).c_str(), 100.0 * rec_cov,
+                    rec_matched, rec_slots);
+                continue;
+            }
+            if (rec_cov < 1.0 && std::getenv("FLEXAIDDS_RESCORE_DEBUG")) {
+                std::fprintf(stderr,
+                    "[RESCORE] note %s: receptor coverage %.1f%% (%d/%d) -- "
+                    "within tolerance, consistent with dropped united-atom H\n",
+                    basename_of(f).c_str(), 100.0 * rec_cov,
+                    rec_matched, rec_slots);
+            }
+        }
         for (int i = 0; i <= hi; ++i) {
             if (mask[static_cast<size_t>(i)]) {
                 atoms[i].coor[0] = coor[static_cast<size_t>(i) * 3 + 0];
