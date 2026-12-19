@@ -123,11 +123,10 @@ double log_sum_exp_vec(const std::vector<double>& vals)
     return m + std::log(acc);
 }
 
-// Compute log(Σ_i z_i Z_i) for one site directly in log space (never exp(log_Xi) - 1).
-// Returns -inf when the site has no ligands.
-double site_log_bound_sum(const GrandPartitionFunction& site)
+// Compute log(Σ_i z_i Z_i) directly from a pre-captured site snapshot.
+double log_bound_sum_from_entries(
+    const std::vector<std::pair<std::string, double>>& entries)
 {
-    auto entries = site.all_log_zZ();
     if (entries.empty()) return kNegInf;
     std::vector<double> vals;
     vals.reserve(entries.size());
@@ -138,6 +137,8 @@ double site_log_bound_sum(const GrandPartitionFunction& site)
 struct CoupledMarginals {
     double log_xi_total = 0.0;
     std::vector<double> log_occ_prob; // ln(p_occupied(s)) for each site s
+    std::vector<double> log_B;        // ln(Σ_i z_i Z_i) from the same snapshot
+    std::vector<std::vector<std::pair<std::string, double>>> site_entries;
 };
 
 CoupledMarginals solve_exact_multisite(
@@ -147,12 +148,16 @@ CoupledMarginals solve_exact_multisite(
     const int n = static_cast<int>(sites.size());
     CoupledMarginals out;
     out.log_occ_prob.assign(static_cast<std::size_t>(n), kNegInf);
+    out.log_B.assign(static_cast<std::size_t>(n), kNegInf);
+    out.site_entries.resize(static_cast<std::size_t>(n));
     if (n == 0) return out;
 
-    std::vector<double> log_B(static_cast<std::size_t>(n), kNegInf);
     for (int s = 0; s < n; ++s) {
-        log_B[static_cast<std::size_t>(s)] = site_log_bound_sum(*sites[static_cast<std::size_t>(s)]);
+        const auto idx = static_cast<std::size_t>(s);
+        out.site_entries[idx] = sites[idx]->all_log_zZ();
+        out.log_B[idx] = log_bound_sum_from_entries(out.site_entries[idx]);
     }
+    const auto& log_B = out.log_B;
 
     // Partition sites into connected components of non-unit coupling (|ω - 1| > 1e-12).
     // Independent components factorize exactly in O(1); coupled components of size k <= 16
@@ -268,10 +273,6 @@ double MultiSiteGPF::binding_probability(int site_idx,
                                           const std::string& ligand_name) const
 {
     validate_site_idx(site_idx);
-    if (!sites_[site_idx]->has_ligand(ligand_name)) {
-        // Preserve GrandPartitionFunction's throw semantics on unknown ligand.
-        return sites_[site_idx]->binding_probability(ligand_name);
-    }
 
     std::vector<std::vector<double>> coupling_copy;
     {
@@ -279,22 +280,29 @@ double MultiSiteGPF::binding_probability(int site_idx,
         coupling_copy = coupling_;
     }
 
+    // Use a single consistent site-weight snapshot for both Ξ/occupancy and
+    // the conditional ligand probability p(ligand i | site s occupied).
     const CoupledMarginals solved = solve_exact_multisite(sites_, coupling_copy);
-    const double log_occ = solved.log_occ_prob[static_cast<std::size_t>(site_idx)];
-    if (!std::isfinite(log_occ)) return 0.0;
+    const auto s_idx = static_cast<std::size_t>(site_idx);
 
-    // Conditional probability p(ligand i | site s occupied) = z_i Z_i / Σ_j z_j Z_j.
-    const double log_B = site_log_bound_sum(*sites_[site_idx]);
-    if (!std::isfinite(log_B)) return 0.0;
-
+    bool found = false;
     double log_zZ_target = kNegInf;
-    for (const auto& [name, lzz] : sites_[site_idx]->all_log_zZ()) {
+    for (const auto& [name, lzz] : solved.site_entries[s_idx]) {
         if (name == ligand_name) {
             log_zZ_target = lzz;
+            found = true;
             break;
         }
     }
-    if (!std::isfinite(log_zZ_target)) return 0.0;
+    if (!found) {
+        throw std::invalid_argument("Ligand '" + ligand_name + "' not registered");
+    }
+
+    const double log_occ = solved.log_occ_prob[s_idx];
+    const double log_B   = solved.log_B[s_idx];
+    if (!std::isfinite(log_occ) || !std::isfinite(log_B) || !std::isfinite(log_zZ_target)) {
+        return 0.0;
+    }
 
     return std::clamp(std::exp(log_occ + (log_zZ_target - log_B)), 0.0, 1.0);
 }

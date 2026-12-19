@@ -3147,35 +3147,10 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 		// so carrying those buffers across calls matches the existing across-eval
 		// reuse within a single call — no behavioural change to the CF math.
 		struct ParEvalWS {
-			// save_areas() grows ca_rec with realloc: std::vector storage is invalid here.
-			struct CaRecOwner {
-				ca_struct* ptr = nullptr;
-				int        cap = 0;
-				CaRecOwner() = default;
-				explicit CaRecOwner(int initial_cap) {
-					cap = std::max(initial_cap, 100);
-					ptr = static_cast<ca_struct*>(
-						std::calloc(static_cast<std::size_t>(cap), sizeof(ca_struct)));
-					if (!ptr) throw std::bad_alloc();
-				}
-				~CaRecOwner() { std::free(ptr); }
-				CaRecOwner(const CaRecOwner&) = delete;
-				CaRecOwner& operator=(const CaRecOwner&) = delete;
-				CaRecOwner(CaRecOwner&& o) noexcept : ptr(o.ptr), cap(o.cap) {
-					o.ptr = nullptr;
-					o.cap = 0;
-				}
-				CaRecOwner& operator=(CaRecOwner&& o) noexcept {
-					if (this != &o) {
-						std::free(ptr);
-						ptr = o.ptr;
-						cap = o.cap;
-						o.ptr = nullptr;
-						o.cap = 0;
-					}
-					return *this;
-				}
-			};
+			// save_areas() grows tl_vc[t].ca_rec in-place via realloc().
+			// ParEvalWS owns tl_vc[t].ca_rec directly as the single source of truth
+			// so cleanup/reassignment always frees the current reallocated pointer
+			// (even on the last generation or exception unwind).
 			int n_thr=0, natm=-1, nres=-1, natmr=-1, nopt=-1, nctb=-1, ca_recsize=-1;
 			const void *fa=nullptr,*vc=nullptr,*atoms=nullptr,*res=nullptr,*optres=nullptr;
 			std::vector<std::vector<atom>>        tl_atoms;
@@ -3188,7 +3163,6 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 			std::vector<std::vector<atomsas>>     tl_calc;
 			std::vector<std::vector<int>>         tl_calclist;
 			std::vector<std::vector<int>>         tl_caidx;
-			std::vector<CaRecOwner>               tl_carec;
 			std::vector<std::vector<int>>         tl_seed;
 			std::vector<std::vector<contactlist>> tl_contlist;
 			std::vector<std::vector<ptindex>>     tl_ptorder;
@@ -3199,6 +3173,32 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 			// Per-thread Calc[] indices with score==true (sibling VC_Global
 			// fields: scorable_list, n_scorable, scorable_cap, fastpath_used).
 			std::vector<std::vector<int>>         tl_scorable;
+
+			void free_carecs() noexcept {
+				for (auto& v : tl_vc) {
+					std::free(v.ca_rec);
+					v.ca_rec = nullptr;
+					v.ca_recsize = 0;
+				}
+			}
+			ParEvalWS() = default;
+			~ParEvalWS() { free_carecs(); }
+			ParEvalWS(const ParEvalWS&) = delete;
+			ParEvalWS& operator=(const ParEvalWS&) = delete;
+			ParEvalWS(ParEvalWS&&) = delete;
+			ParEvalWS& operator=(ParEvalWS&&) = delete;
+
+			void reset() noexcept {
+				free_carecs();
+				n_thr = 0; natm = -1; nres = -1; natmr = -1; nopt = -1; nctb = -1; ca_recsize = -1;
+				fa = vc = atoms = res = optres = nullptr;
+				tl_atoms.clear(); tl_res.clear(); tl_fa.clear();
+				tl_contacts.clear(); tl_contrib.clear(); tl_optres.clear();
+				tl_vc.clear(); tl_calc.clear(); tl_calclist.clear(); tl_caidx.clear();
+				tl_seed.clear(); tl_contlist.clear(); tl_ptorder.clear();
+				tl_centerpt.clear(); tl_poly.clear(); tl_cont.clear();
+				tl_vedge.clear(); tl_scorable.clear();
+			}
 		};
 		thread_local ParEvalWS ws;  // Resident across generations on this caller.
 		// Inner evaluators share only this caller's buffers. ParallelDock now
@@ -3215,7 +3215,7 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 
 		if (!ws_valid) {
 			// Full (re)allocation — the receptor is cloned exactly once per shape.
-			ws = ParEvalWS{};
+			ws.reset();
 			ws.n_thr = n_thr; ws.natm = natm; ws.nres = nres; ws.natmr = natmr;
 			ws.nopt = nopt;   ws.nctb = nctb; ws.ca_recsize = VC->ca_recsize;
 			ws.fa = FA; ws.vc = VC; ws.atoms = atoms; ws.res = residue;
@@ -3231,13 +3231,17 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 			ws.tl_contrib.assign(n_thr, std::vector<float>(nctb, 0.0f));
 			ws.tl_optres.assign(n_thr, std::vector<OptRes>(FA->optres, FA->optres + nopt));
 			ws.tl_vc.assign(n_thr, *VC);
+			for (auto& v : ws.tl_vc) { v.ca_rec = nullptr; v.ca_recsize = 0; }
+			const int init_carec_cap = std::max(VC->ca_recsize, 100);
+			for (int t = 0; t < n_thr; ++t) {
+				ws.tl_vc[t].ca_rec = static_cast<ca_struct*>(
+					std::calloc(static_cast<std::size_t>(init_carec_cap), sizeof(ca_struct)));
+				if (!ws.tl_vc[t].ca_rec) throw std::bad_alloc();
+				ws.tl_vc[t].ca_recsize = init_carec_cap;
+			}
 			ws.tl_calc.assign(n_thr, std::vector<atomsas>(natmr));
 			ws.tl_calclist.assign(n_thr, std::vector<int>(natmr));
 			ws.tl_caidx.assign(n_thr, std::vector<int>(natmr, -1));
-			ws.tl_carec.clear();
-			ws.tl_carec.reserve(n_thr);
-			for (int t = 0; t < n_thr; ++t)
-				ws.tl_carec.emplace_back(VC->ca_recsize);
 			ws.tl_seed.assign(n_thr, std::vector<int>(3 * natmr));
 			ws.tl_contlist.assign(n_thr, std::vector<contactlist>(GA_CONTLIST_SIZE));
 			ws.tl_ptorder.assign(n_thr, std::vector<ptindex>(MAX_PT));
@@ -3254,7 +3258,7 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 		auto& tl_contrib = ws.tl_contrib;  auto& tl_optres   = ws.tl_optres;
 		auto& tl_vc      = ws.tl_vc;       auto& tl_calc     = ws.tl_calc;
 		auto& tl_calclist= ws.tl_calclist; auto& tl_caidx    = ws.tl_caidx;
-		auto& tl_carec   = ws.tl_carec;    auto& tl_seed     = ws.tl_seed;
+		auto& tl_seed    = ws.tl_seed;
 		auto& tl_contlist= ws.tl_contlist; auto& tl_ptorder  = ws.tl_ptorder;
 		auto& tl_centerpt= ws.tl_centerpt; auto& tl_poly     = ws.tl_poly;
 		auto& tl_cont    = ws.tl_cont;     auto& tl_vedge    = ws.tl_vedge;
@@ -3294,20 +3298,18 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 			// A new Calc array has no index; a resident one keeps its own count,
 			// never the parent's. Vcontacts uses zero to invalidate its TLS cache.
 			const int retained_calc_count = ws_valid ? tl_vc[t].calc_count : 0;
-			// Sync back any realloc() performed by save_areas() during the previous
-			// generation before refreshing the cheap VC scalars from *VC.
-			if (ws_valid) {
-				tl_carec[t].ptr = tl_vc[t].ca_rec;
-				tl_carec[t].cap = tl_vc[t].ca_recsize;
-			}
+			// Preserve the single owned ca_rec allocation (which save_areas() may
+			// have grown via realloc) across the *VC scalar refresh.
+			ca_struct* const retained_carec = tl_vc[t].ca_rec;
+			const int retained_carec_cap    = tl_vc[t].ca_recsize;
 			// Refresh the cheap live VC snapshot, then redirect VC scratch.
 			tl_vc[t] = *VC;
 			tl_vc[t].calc_count = retained_calc_count;
 			tl_vc[t].Calc      = tl_calc[t].data();
 			tl_vc[t].Calclist  = tl_calclist[t].data();
 			tl_vc[t].ca_index  = tl_caidx[t].data();
-			tl_vc[t].ca_rec    = tl_carec[t].ptr;
-			tl_vc[t].ca_recsize = tl_carec[t].cap;
+			tl_vc[t].ca_rec    = retained_carec;
+			tl_vc[t].ca_recsize = retained_carec_cap;
 			tl_vc[t].seed      = tl_seed[t].data();
 			tl_vc[t].contlist  = tl_contlist[t].data();
 			tl_vc[t].ptorder   = tl_ptorder[t].data();

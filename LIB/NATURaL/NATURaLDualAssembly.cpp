@@ -906,29 +906,55 @@ std::vector<DualAssemblyEngine::GrowthStep> DualAssemblyEngine::run() {
 // sampling) — the same physics as cffunction() but restricted to the grown
 // subset of the receptor.
 double DualAssemblyEngine::compute_partial_cf(int n_grown_residues) const {
-    if (!FA_ || !VC_ || !atoms_ || !residues_) return 0.0;
+    if (!FA_ || !VC_ || !atoms_ || !residues_ || FA_->res_cnt <= 0) return 0.0;
 
-    // Temporarily mark grown residues as scorable and the rest as non-scorable
-    // by adjusting FA_->num_optres to cover only the grown portion.
-    // vcfunction() scores the current Cartesian atom coordinates directly —
-    // no IC → CC rebuild needed since DualAssembly keeps atoms_ in Cartesian.
-    const int saved_num_optres = FA_->num_optres;
-    const int n_score = std::min(n_grown_residues, n_residues_);
+    // Exclude ungrown receptor residues BEFORE Voronoi contact construction so
+    // their atoms do not contribute contacts at early growth steps. Preserve the
+    // 1-based residue array layout [0..res_cnt] so atoms[i].ofres stays exact,
+    // masking ungrown receptor residues (type == 0 past n_grown) with an empty
+    // [fatm..latm] range on a non-mutating copy of residues_.
+    const int n_grown = std::clamp(n_grown_residues, 0, n_residues_);
+    std::vector<resid> partial_residues(
+        residues_, residues_ + static_cast<std::size_t>(FA_->res_cnt) + 1);
 
-    // Limit scoring to the first n_score residues (those grown so far).
-    // optres[] is ordered by residue index; trim the active count.
-    const int active_optres = std::min(n_score, saved_num_optres);
-    FA_->num_optres = active_optres;
+    int empty_fatm = 0;
+    int empty_latm = -1;
+    int receptor_seen = 0;
+    int active_atoms = 0;
+
+    for (int resi = 1; resi <= FA_->res_cnt; ++resi) {
+        if (partial_residues[resi].type == 0) {
+            ++receptor_seen;
+            if (receptor_seen > n_grown) {
+                partial_residues[resi].rot  = 0;
+                partial_residues[resi].fatm = &empty_fatm;
+                partial_residues[resi].latm = &empty_latm;
+                continue;
+            }
+        }
+        const int rot = partial_residues[resi].rot;
+        if (partial_residues[resi].fatm && partial_residues[resi].latm &&
+            partial_residues[resi].latm[rot] >= partial_residues[resi].fatm[rot]) {
+            active_atoms += partial_residues[resi].latm[rot] - partial_residues[resi].fatm[rot] + 1;
+        }
+    }
+
+    if (active_atoms <= 0) return 0.0;
+
+    const int saved_atm_cnt_real = FA_->atm_cnt_real;
+    const int saved_calc_count   = VC_->calc_count;
+    FA_->atm_cnt_real = active_atoms;
+    VC_->calc_count   = 0;  // invalidate any cached full-receptor index across growth steps
 
     std::vector<std::pair<int,int>> intraclashes;
     bool error = false;
-    vcfunction(FA_, VC_, atoms_, residues_, intraclashes, &error);
+    vcfunction(FA_, VC_, atoms_, partial_residues.data(), intraclashes, &error);
 
     // vcfunction() returns 0.0 on success and accumulates scores into
-    // FA_->optres[j].cf; sum the active optres channels before restoring count.
+    // FA_->optres[j].cf; sum active optres channels before restoring state.
     double cf_val = 0.0;
     if (!error && FA_->optres != nullptr) {
-        for (int j = 0; j < active_optres; ++j) {
+        for (int j = 0; j < FA_->num_optres; ++j) {
             const cfstr& c = FA_->optres[j].cf;
             cf_val += c.com + c.wal + c.sas + c.con + c.elec
                     + c.hbond + c.gist_desolv + c.metal_coord
@@ -936,8 +962,9 @@ double DualAssemblyEngine::compute_partial_cf(int n_grown_residues) const {
         }
     }
 
-    // Restore original optres count
-    FA_->num_optres = saved_num_optres;
+    // Restore original receptor/index counts
+    FA_->atm_cnt_real = saved_atm_cnt_real;
+    VC_->calc_count   = saved_calc_count;
 
     if (error) return 0.0;
     return cf_val; // CF_AU proxy score (attractive values are negative)

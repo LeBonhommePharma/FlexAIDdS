@@ -397,3 +397,88 @@ TEST(ChiralCenterGene, InvertCenterSwapsSubtreesWithoutCollision) {
     // Downstream substituent bond length must be preserved (subtree moved together)
     EXPECT_NEAR(dist(1, 5), d_15_before, 1e-4f);
 }
+
+TEST(ChiralCenterGene, InvertCenterPreservesDescendantStereocenterChirality) {
+    // Connected two-stereocenter molecule:
+    // Center A (atom 0) has substituents {1, 2, 3, 4}, where atom 1 IS stereocenter B
+    // bonded to {0, 5, 6, 7}. Inverting A (S) while keeping B (R) must flip A's
+    // signed volume while PRESERVING B's exact signed volume (proper SO(3) rotation).
+    atom atoms[8] = {};
+    atoms[0].coor[0] = 0.0f;  atoms[0].coor[1] = 0.0f;  atoms[0].coor[2] = 0.0f;   // A
+    atoms[1].coor[0] = 1.0f;  atoms[1].coor[1] = 1.0f;  atoms[1].coor[2] = 1.0f;   // B (s0 of A)
+    atoms[2].coor[0] = 1.0f;  atoms[2].coor[1] = -1.0f; atoms[2].coor[2] = -1.0f;  // s1 of A
+    atoms[3].coor[0] = -1.0f; atoms[3].coor[1] = 1.0f;  atoms[3].coor[2] = -1.0f;  // s2 of A
+    atoms[4].coor[0] = -1.0f; atoms[4].coor[1] = -1.0f; atoms[4].coor[2] = 1.0f;   // s3 of A
+
+    // Tetrahedral substituents around B = (1,1,1)
+    atoms[5].coor[0] = 2.0f;  atoms[5].coor[1] = 2.0f;  atoms[5].coor[2] = 0.0f;
+    atoms[6].coor[0] = 2.0f;  atoms[6].coor[1] = 0.0f;  atoms[6].coor[2] = 2.0f;
+    atoms[7].coor[0] = 0.0f;  atoms[7].coor[1] = 2.0f;  atoms[7].coor[2] = 2.0f;
+
+    atoms[0].bond[0] = 4; atoms[0].bond[1] = 1; atoms[0].bond[2] = 2; atoms[0].bond[3] = 3; atoms[0].bond[4] = 4;
+    atoms[1].bond[0] = 4; atoms[1].bond[1] = 0; atoms[1].bond[2] = 5; atoms[1].bond[3] = 6; atoms[1].bond[4] = 7;
+    atoms[2].bond[0] = 1; atoms[2].bond[1] = 0;
+    atoms[3].bond[0] = 1; atoms[3].bond[1] = 0;
+    atoms[4].bond[0] = 1; atoms[4].bond[1] = 0;
+    atoms[5].bond[0] = 1; atoms[5].bond[1] = 1;
+    atoms[6].bond[0] = 1; atoms[6].bond[1] = 1;
+    atoms[7].bond[0] = 1; atoms[7].bond[1] = 1;
+
+    auto signed_vol = [&](int i1, int i2, int i3, int i4) {
+        float ax = atoms[i1].coor[0] - atoms[i4].coor[0], ay = atoms[i1].coor[1] - atoms[i4].coor[1], az = atoms[i1].coor[2] - atoms[i4].coor[2];
+        float bx = atoms[i2].coor[0] - atoms[i4].coor[0], by = atoms[i2].coor[1] - atoms[i4].coor[1], bz = atoms[i2].coor[2] - atoms[i4].coor[2];
+        float cx = atoms[i3].coor[0] - atoms[i4].coor[0], cy = atoms[i3].coor[1] - atoms[i4].coor[1], cz = atoms[i3].coor[2] - atoms[i4].coor[2];
+        return ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    };
+
+    const float volA_before = signed_vol(1, 2, 3, 4);
+    const float volB_before = signed_vol(0, 5, 6, 7);
+
+    ChiralCenter cA{};
+    cA.central_atom_idx = 0;
+    cA.substituent_indices[0] = 1; cA.substituent_indices[1] = 2;
+    cA.substituent_indices[2] = 3; cA.substituent_indices[3] = 4;
+    cA.assigned = Chirality::S;
+
+    ChiralCenter cB{};
+    cB.central_atom_idx = 1;
+    cB.substituent_indices[0] = 0; cB.substituent_indices[1] = 5;
+    cB.substituent_indices[2] = 6; cB.substituent_indices[3] = 7;
+    cB.assigned = Chirality::R;
+
+    ChiralCenterGene gene({cA, cB});
+    gene.apply(atoms);
+
+    // Center A flipped sign, descendant center B preserved exact sign & magnitude!
+    EXPECT_NEAR(signed_vol(1, 2, 3, 4), -volA_before, 1e-4f);
+    EXPECT_NEAR(signed_vol(0, 5, 6, 7),  volB_before, 1e-4f);
+}
+
+TEST(ChiralCenterGene, InvertCenterSkipsRingLockedBridgeheadWithoutBreakingBonds) {
+    // All 4 substituents connected in a single ring network -> no acyclic pair exists.
+    atom atoms[5] = {};
+    atoms[0].coor[0] = 0.0f;  atoms[0].coor[1] = 0.0f;  atoms[0].coor[2] = 0.0f;
+    atoms[1].coor[0] = 1.0f;  atoms[1].coor[1] = 1.0f;  atoms[1].coor[2] = 1.0f;
+    atoms[2].coor[0] = 1.0f;  atoms[2].coor[1] = -1.0f; atoms[2].coor[2] = -1.0f;
+    atoms[3].coor[0] = -1.0f; atoms[3].coor[1] = 1.0f;  atoms[3].coor[2] = -1.0f;
+    atoms[4].coor[0] = -1.0f; atoms[4].coor[1] = -1.0f; atoms[4].coor[2] = 1.0f;
+
+    atoms[0].bond[0] = 4; atoms[0].bond[1] = 1; atoms[0].bond[2] = 2; atoms[0].bond[3] = 3; atoms[0].bond[4] = 4;
+    // Connect 1-2-3-4-1 in a cycle outside atom 0
+    atoms[1].bond[0] = 3; atoms[1].bond[1] = 0; atoms[1].bond[2] = 2; atoms[1].bond[3] = 4;
+    atoms[2].bond[0] = 3; atoms[2].bond[1] = 0; atoms[2].bond[2] = 1; atoms[2].bond[3] = 3;
+    atoms[3].bond[0] = 3; atoms[3].bond[1] = 0; atoms[3].bond[2] = 2; atoms[3].bond[3] = 4;
+    atoms[4].bond[0] = 3; atoms[4].bond[1] = 0; atoms[4].bond[2] = 3; atoms[4].bond[3] = 1;
+
+    ChiralCenter c{};
+    c.central_atom_idx = 0;
+    c.substituent_indices[0] = 1; c.substituent_indices[1] = 2;
+    c.substituent_indices[2] = 3; c.substituent_indices[3] = 4;
+    c.assigned = Chirality::S;
+    ChiralCenterGene gene({c});
+    gene.apply(atoms);
+
+    // Coordinates must remain untouched rather than breaking ring bonds
+    EXPECT_FLOAT_EQ(atoms[1].coor[0], 1.0f);
+    EXPECT_FLOAT_EQ(atoms[4].coor[0], -1.0f);
+}

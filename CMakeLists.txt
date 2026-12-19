@@ -919,7 +919,7 @@ if(ENABLE_TENCOM_TOOL)
         target_compile_definitions(tENCoM PRIVATE FLEXAIDS_HAS_METAL_TENCM)
         set_source_files_properties(LIB/tENCoM/tencm_metal.mm PROPERTIES
             LANGUAGE OBJCXX
-            COMPILE_FLAGS "-std=c++26 -fno-objc-arc")
+            COMPILE_FLAGS "-std=c++${CMAKE_CXX_STANDARD} -fobjc-arc")
         target_link_libraries(tENCoM PRIVATE
             ${METAL_LIBRARY} ${FOUNDATION_LIBRARY} ${METALKIT_LIBRARY})
     endif()
@@ -990,7 +990,7 @@ if(ENABLE_TENCOM_TOOL)
         target_sources(ligand_tencom_pose PRIVATE LIB/tENCoM/tencm_metal.mm)
         target_compile_definitions(ligand_tencom_pose PRIVATE FLEXAIDS_HAS_METAL_TENCM)
         set_source_files_properties(LIB/tENCoM/tencm_metal.mm PROPERTIES
-            LANGUAGE OBJCXX COMPILE_FLAGS "-std=c++26 -fno-objc-arc")
+            LANGUAGE OBJCXX COMPILE_FLAGS "-std=c++${CMAKE_CXX_STANDARD} -fobjc-arc")
         target_link_libraries(ligand_tencom_pose PRIVATE
             ${METAL_LIBRARY} ${FOUNDATION_LIBRARY} ${METALKIT_LIBRARY})
     endif()
@@ -1230,7 +1230,6 @@ function(flexaids_attach_metal_dispatch_runtime target_name)
             SHANNON_METALLIB_PATH="${SHANNON_METALLIB}"
         )
     endif()
-    target_compile_options(${target_name} PRIVATE -fno-objc-arc)
     target_link_libraries(${target_name} PRIVATE
         ${METAL_LIBRARY}
         ${FOUNDATION_LIBRARY}
@@ -1239,7 +1238,7 @@ function(flexaids_attach_metal_dispatch_runtime target_name)
     set_source_files_properties(
         LIB/metal_eval.mm
         LIB/ShannonThermoStack/ShannonMetalBridge.mm
-        PROPERTIES LANGUAGE OBJCXX COMPILE_FLAGS "-std=c++26 -fno-objc-arc"
+        PROPERTIES LANGUAGE OBJCXX COMPILE_FLAGS "-std=c++${CMAKE_CXX_STANDARD} -fobjc-arc"
     )
     if(TARGET ShannonEntropyMetal)
         add_dependencies(${target_name} ShannonEntropyMetal)

@@ -131,33 +131,18 @@ void ChiralCenterGene::invert_center(atom* atoms, int cidx) const {
     if (!atoms || cidx < 0) return;
     for (const auto& c : centers_) {
         if (c.central_atom_idx != cidx) continue;
-        int s0 = c.substituent_indices[0];
-        int s1 = c.substituent_indices[1];
-        int s2 = c.substituent_indices[2];
-        int s3 = c.substituent_indices[3];
-        if (s0 < 0 || s1 < 0 || s2 < 0 || s3 < 0) return;
+        const int subs[4] = {
+            c.substituent_indices[0],
+            c.substituent_indices[1],
+            c.substituent_indices[2],
+            c.substituent_indices[3]
+        };
+        if (subs[0] < 0 || subs[1] < 0 || subs[2] < 0 || subs[3] < 0) return;
 
-        // Proper tetrahedral inversion via Householder reflection through the
-        // plane spanned by (v1, v2) relative to the chiral center:
-        // reflecting BOTH substituent subtrees (s0 and s3) swaps them across the
-        // (s1, s2) bisector plane without colliding s0 onto s3 and preserves all
-        // internal bond lengths and angles within each subtree.
         using Vec3 = Eigen::Vector3f;
+        const Vec3 origin(atoms[cidx].coor[0], atoms[cidx].coor[1], atoms[cidx].coor[2]);
 
-        Vec3 origin(atoms[cidx].coor[0], atoms[cidx].coor[1], atoms[cidx].coor[2]);
-        Vec3 v1(atoms[s1].coor[0] - origin[0],
-                atoms[s1].coor[1] - origin[1],
-                atoms[s1].coor[2] - origin[2]);
-        Vec3 v2(atoms[s2].coor[0] - origin[0],
-                atoms[s2].coor[1] - origin[1],
-                atoms[s2].coor[2] - origin[2]);
-
-        Vec3 normal = v1.cross(v2);
-        float norm  = normal.norm();
-        if (norm < 1e-6f) return;
-        normal /= norm;
-
-        // Collect substituent subtrees rooted at s0 and s3 without crossing cidx.
+        // Collect substituent subtree rooted at `root` without crossing `cidx`.
         auto collect_subtree = [&](int root) -> std::unordered_set<int> {
             std::unordered_set<int> visited;
             std::queue<int> q;
@@ -176,46 +161,77 @@ void ChiralCenterGene::invert_center(atom* atoms, int cidx) const {
             return visited;
         };
 
-        auto sub0 = collect_subtree(s0);
-        auto sub3 = collect_subtree(s3);
+        std::unordered_set<int> subtrees[4];
+        for (int k = 0; k < 4; ++k) subtrees[k] = collect_subtree(subs[k]);
 
-        // If s0 and s3 are connected via a ring bypassing cidx, check disjointness:
-        // do not shear a ring; fall back cleanly only if disjoint from s1/s2.
-        bool disjoint = true;
-        for (int idx : sub0) {
-            if (idx == s1 || idx == s2 || sub3.count(idx)) {
-                disjoint = false;
+        // Find an acyclic disjoint pair (p, q) whose subtrees do not touch each other
+        // or the remaining two substituents. Prefer (0, 3) when disjoint.
+        // Never tear covalent bonds in a ring if no acyclic pair exists (e.g. bridgehead).
+        const int candidate_pairs[6][2] = {{0, 3}, {0, 1}, {0, 2}, {1, 2}, {1, 3}, {2, 3}};
+        int p = -1, q = -1;
+        for (const auto& pair : candidate_pairs) {
+            const int a = pair[0], b = pair[1];
+            bool ok = true;
+            for (int other = 0; other < 4 && ok; ++other) {
+                if (other == a || other == b) continue;
+                if (subtrees[a].count(subs[other]) || subtrees[b].count(subs[other])) {
+                    ok = false;
+                }
+            }
+            if (ok) {
+                for (int idx : subtrees[a]) {
+                    if (subtrees[b].count(idx)) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok) {
+                p = a;
+                q = b;
                 break;
             }
         }
-        if (disjoint) {
-            for (int idx : sub3) {
-                if (idx == s1 || idx == s2) {
-                    disjoint = false;
-                    break;
-                }
-            }
+        if (p < 0 || q < 0) {
+            // Ring-locked stereocenter: cannot swap two branches without shearing ring bonds.
+            return;
         }
 
-        auto reflect_atom = [&](int idx) {
-            Vec3 v(atoms[idx].coor[0] - origin[0],
-                   atoms[idx].coor[1] - origin[1],
-                   atoms[idx].coor[2] - origin[2]);
-            Vec3 vr = v - 2.0f * v.dot(normal) * normal;
-            atoms[idx].coor[0] = origin[0] + vr[0];
-            atoms[idx].coor[1] = origin[1] + vr[1];
-            atoms[idx].coor[2] = origin[2] + vr[2];
+        Vec3 vp(atoms[subs[p]].coor[0] - origin[0],
+                atoms[subs[p]].coor[1] - origin[1],
+                atoms[subs[p]].coor[2] - origin[2]);
+        Vec3 vq(atoms[subs[q]].coor[0] - origin[0],
+                atoms[subs[q]].coor[1] - origin[1],
+                atoms[subs[q]].coor[2] - origin[2]);
+        const float np = vp.norm();
+        const float nq = vq.norm();
+        if (np < 1e-6f || nq < 1e-6f) return;
+
+        // Swap the two branches via PROPER SO(3) rigid rotations (det = +1):
+        // aligns branch p's bond vector onto branch q's bond axis and vice versa.
+        // Unlike Householder reflection (det = -1), proper rotations preserve the
+        // exact R/S handedness of every descendant stereocenter inside both branches
+        // while inverting chirality solely at `cidx`.
+        const Eigen::Quaternionf rot_p_to_q =
+            Eigen::Quaternionf::FromTwoVectors(vp / np, vq / nq);
+        const Eigen::Quaternionf rot_q_to_p =
+            Eigen::Quaternionf::FromTwoVectors(vq / nq, vp / np);
+
+        auto rotate_subtree = [&](const std::unordered_set<int>& branch,
+                                  const Eigen::Quaternionf& rot) {
+            for (int idx : branch) {
+                Vec3 v(atoms[idx].coor[0] - origin[0],
+                       atoms[idx].coor[1] - origin[1],
+                       atoms[idx].coor[2] - origin[2]);
+                Vec3 vr = rot * v;
+                atoms[idx].coor[0] = origin[0] + vr[0];
+                atoms[idx].coor[1] = origin[1] + vr[1];
+                atoms[idx].coor[2] = origin[2] + vr[2];
+            }
         };
 
-        if (disjoint) {
-            for (int idx : sub0) reflect_atom(idx);
-            for (int idx : sub3) reflect_atom(idx);
-        } else {
-            // Cyclic fallback: reflect only the two immediate substituents so s0/s3 swap
-            // without corrupting the ring bridge.
-            reflect_atom(s0);
-            reflect_atom(s3);
-        }
+        rotate_subtree(subtrees[p], rot_p_to_q);
+        rotate_subtree(subtrees[q], rot_q_to_p);
         return;
     }
 }

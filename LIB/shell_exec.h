@@ -125,16 +125,17 @@ run_argv_capture(const std::vector<std::string>& argv,
         if (validate_exec_path(a) != PathReject::Ok) return out;
     }
 #ifndef _WIN32
-    int pipefd[2];
-    if (::pipe(pipefd) != 0) return out;
-
-    // Build c_argv BEFORE fork() to avoid non-async-signal-safe heap allocation in child.
+    // Build c_argv BEFORE pipe()/fork() so allocation exceptions cannot leak pipe FDs
+    // and the child executes only async-signal-safe calls after fork().
     std::vector<char*> c_argv;
     c_argv.reserve(argv.size() + 1);
     for (const auto& s : argv) {
         c_argv.push_back(const_cast<char*>(s.c_str()));
     }
     c_argv.push_back(nullptr);
+
+    int pipefd[2];
+    if (::pipe(pipefd) != 0) return out;
 
     pid_t pid = ::fork();
     if (pid < 0) {
