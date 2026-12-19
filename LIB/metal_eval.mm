@@ -633,8 +633,9 @@ MetalEvalCtx* metal_eval_init(int   n_atoms,
                                const float* h_emat_sampled,
                                int   n_emat_samples)
 {
-    MetalEvalCtx* ctx = new MetalEvalCtx();
-    memset(ctx, 0, sizeof(*ctx));
+    // Value-initialize so ObjC ARC pointers start nil and scalars start 0
+    // (memset on a struct containing id<MTL*> is invalid under ARC).
+    MetalEvalCtx* ctx = new MetalEvalCtx{};
     ctx->n_atoms   = n_atoms;
     ctx->n_types   = n_types;
     ctx->max_pop   = max_pop;
@@ -797,6 +798,7 @@ void metal_eval_batch(MetalEvalCtx*       ctx,
             " exceeds max_genes " + std::to_string(ctx->max_genes));
     }
 
+    @autoreleasepool {
     float* genes_f = (float*)[ctx->buf_genes_f contents];
     for (int c = 0; c < pop_size; ++c)
         for (int g = 0; g < n_genes; ++g)
@@ -857,6 +859,7 @@ void metal_eval_batch(MetalEvalCtx*       ctx,
         if (out->gist_desolv) out->gist_desolv[c] = (double)ch(6)[c];
         if (out->pb_clash)    out->pb_clash[c]    = (double)ch(7)[c];
     }
+    } // @autoreleasepool
 }
 
 void metal_eval_shutdown(MetalEvalCtx* ctx)
@@ -929,6 +932,7 @@ void metal_eval_batch_multi(MetalEvalCtx*               ctx,
                 dst[c * n_genes + g] = (float)src[c * n_genes + g];
     }
 
+    @autoreleasepool {
     auto mk = [&](const void* d, size_t n) {
         return [ctx->device newBufferWithBytes:d length:(n ? n : sizeof(float))
                                       options:MTLResourceStorageModeShared];
@@ -992,6 +996,7 @@ void metal_eval_batch_multi(MetalEvalCtx*               ctx,
             entries[ci].h_sas_out[c] = (double)sas_f[base + c];
         }
     }
+    } // @autoreleasepool
 }
 
 #endif  // FLEXAIDS_USE_METAL

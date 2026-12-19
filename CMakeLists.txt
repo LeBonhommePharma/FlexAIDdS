@@ -637,7 +637,6 @@ if(FLEXAIDS_USE_METAL)
         LIB/TurboQuantMetalBridge.mm
     )
     target_sources(flexaid_core PRIVATE ${_FLEXAIDS_METAL_BRIDGES})
-    target_compile_options(flexaid_core PRIVATE -fno-objc-arc)
     target_link_libraries(flexaid_core PUBLIC
         ${METAL_LIBRARY}
         ${FOUNDATION_LIBRARY}
@@ -645,7 +644,7 @@ if(FLEXAIDS_USE_METAL)
     )
     set_source_files_properties(${_FLEXAIDS_METAL_BRIDGES} PROPERTIES
         LANGUAGE OBJCXX
-        COMPILE_FLAGS "-std=c++26 -fno-objc-arc"
+        COMPILE_FLAGS "-std=c++${CMAKE_CXX_STANDARD} -fobjc-arc"
     )
     target_compile_definitions(flexaid_core PUBLIC
         FLEXAIDS_USE_METAL
@@ -3117,6 +3116,28 @@ flexaids_add_unit_test(test_protocol_config
     endif()
     flexaids_configure_msvc_test(test_cofactor_blacklist)
     add_test(NAME CofactorBlacklistTests COMMAND test_cofactor_blacklist)
+
+    # test_wave0_safety_science — Wave 0 P0 safety, concurrency & statmech regressions
+    if(TARGET flexaid_core)
+        add_executable(test_wave0_safety_science
+            tests/test_wave0_safety_science.cpp
+            LIB/AsyncPipeline.cpp
+        )
+        target_include_directories(test_wave0_safety_science PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/LIB)
+        target_link_libraries(test_wave0_safety_science PRIVATE flexaid_core GTest::gtest_main)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_link_libraries(test_wave0_safety_science PRIVATE m)
+        endif()
+        if(MSVC)
+            target_compile_options(test_wave0_safety_science PRIVATE /O2)
+            target_compile_definitions(test_wave0_safety_science PRIVATE
+                _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES NOMINMAX)
+        else()
+            target_compile_options(test_wave0_safety_science PRIVATE -O2)
+        endif()
+        flexaids_configure_msvc_test(test_wave0_safety_science)
+        add_test(NAME Wave0SafetyScienceTests COMMAND test_wave0_safety_science)
+    endif()
 
     # test_binding_mode_vibrational — Phase 3 ENCoM vibrational entropy integration
     add_executable(test_binding_mode_vibrational

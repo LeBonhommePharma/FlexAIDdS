@@ -33,6 +33,7 @@
 #include <unordered_map>
 #include <chrono>
 #include <cstdlib>
+#include <new>
 #include <cstring>
 
 #ifdef _OPENMP
@@ -3146,6 +3147,35 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 		// so carrying those buffers across calls matches the existing across-eval
 		// reuse within a single call — no behavioural change to the CF math.
 		struct ParEvalWS {
+			// save_areas() grows ca_rec with realloc: std::vector storage is invalid here.
+			struct CaRecOwner {
+				ca_struct* ptr = nullptr;
+				int        cap = 0;
+				CaRecOwner() = default;
+				explicit CaRecOwner(int initial_cap) {
+					cap = std::max(initial_cap, 100);
+					ptr = static_cast<ca_struct*>(
+						std::calloc(static_cast<std::size_t>(cap), sizeof(ca_struct)));
+					if (!ptr) throw std::bad_alloc();
+				}
+				~CaRecOwner() { std::free(ptr); }
+				CaRecOwner(const CaRecOwner&) = delete;
+				CaRecOwner& operator=(const CaRecOwner&) = delete;
+				CaRecOwner(CaRecOwner&& o) noexcept : ptr(o.ptr), cap(o.cap) {
+					o.ptr = nullptr;
+					o.cap = 0;
+				}
+				CaRecOwner& operator=(CaRecOwner&& o) noexcept {
+					if (this != &o) {
+						std::free(ptr);
+						ptr = o.ptr;
+						cap = o.cap;
+						o.ptr = nullptr;
+						o.cap = 0;
+					}
+					return *this;
+				}
+			};
 			int n_thr=0, natm=-1, nres=-1, natmr=-1, nopt=-1, nctb=-1, ca_recsize=-1;
 			const void *fa=nullptr,*vc=nullptr,*atoms=nullptr,*res=nullptr,*optres=nullptr;
 			std::vector<std::vector<atom>>        tl_atoms;
@@ -3158,7 +3188,7 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 			std::vector<std::vector<atomsas>>     tl_calc;
 			std::vector<std::vector<int>>         tl_calclist;
 			std::vector<std::vector<int>>         tl_caidx;
-			std::vector<std::vector<ca_struct>>   tl_carec;
+			std::vector<CaRecOwner>               tl_carec;
 			std::vector<std::vector<int>>         tl_seed;
 			std::vector<std::vector<contactlist>> tl_contlist;
 			std::vector<std::vector<ptindex>>     tl_ptorder;
@@ -3204,7 +3234,10 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 			ws.tl_calc.assign(n_thr, std::vector<atomsas>(natmr));
 			ws.tl_calclist.assign(n_thr, std::vector<int>(natmr));
 			ws.tl_caidx.assign(n_thr, std::vector<int>(natmr, -1));
-			ws.tl_carec.assign(n_thr, std::vector<ca_struct>(VC->ca_recsize));
+			ws.tl_carec.clear();
+			ws.tl_carec.reserve(n_thr);
+			for (int t = 0; t < n_thr; ++t)
+				ws.tl_carec.emplace_back(VC->ca_recsize);
 			ws.tl_seed.assign(n_thr, std::vector<int>(3 * natmr));
 			ws.tl_contlist.assign(n_thr, std::vector<contactlist>(GA_CONTLIST_SIZE));
 			ws.tl_ptorder.assign(n_thr, std::vector<ptindex>(MAX_PT));
@@ -3261,13 +3294,20 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 			// A new Calc array has no index; a resident one keeps its own count,
 			// never the parent's. Vcontacts uses zero to invalidate its TLS cache.
 			const int retained_calc_count = ws_valid ? tl_vc[t].calc_count : 0;
+			// Sync back any realloc() performed by save_areas() during the previous
+			// generation before refreshing the cheap VC scalars from *VC.
+			if (ws_valid) {
+				tl_carec[t].ptr = tl_vc[t].ca_rec;
+				tl_carec[t].cap = tl_vc[t].ca_recsize;
+			}
 			// Refresh the cheap live VC snapshot, then redirect VC scratch.
 			tl_vc[t] = *VC;
 			tl_vc[t].calc_count = retained_calc_count;
 			tl_vc[t].Calc      = tl_calc[t].data();
 			tl_vc[t].Calclist  = tl_calclist[t].data();
 			tl_vc[t].ca_index  = tl_caidx[t].data();
-			tl_vc[t].ca_rec    = tl_carec[t].data();
+			tl_vc[t].ca_rec    = tl_carec[t].ptr;
+			tl_vc[t].ca_recsize = tl_carec[t].cap;
 			tl_vc[t].seed      = tl_seed[t].data();
 			tl_vc[t].contlist  = tl_contlist[t].data();
 			tl_vc[t].ptorder   = tl_ptorder[t].data();
@@ -4228,12 +4268,23 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 		std::vector<std::vector<float>>  p_contrib(n_thr, std::vector<float>(nctb, 0.0f));
 		std::vector<std::vector<OptRes>> p_optres(n_thr,
 		    std::vector<OptRes>(FA->optres, FA->optres + nopt));
+		// save_areas() grows ca_rec with realloc: std::vector storage is invalid here.
+		struct PopCaRecCleanup {
+			std::vector<VC_Global>* vcs;
+			~PopCaRecCleanup() {
+				if (!vcs) return;
+				for (auto& v : *vcs) {
+					std::free(v.ca_rec);
+					v.ca_rec = nullptr;
+				}
+			}
+		};
 		std::vector<VC_Global>               p_vc(n_thr, *VC);
+		for (auto& v : p_vc) { v.ca_rec = nullptr; v.ca_recsize = 0; }
+		PopCaRecCleanup                      p_carec_cleanup{&p_vc};
 		std::vector<std::vector<atomsas>>    p_calc(n_thr, std::vector<atomsas>(natmr));
 		std::vector<std::vector<int>>        p_calclist(n_thr, std::vector<int>(natmr));
 		std::vector<std::vector<int>>        p_caidx(n_thr, std::vector<int>(natmr, -1));
-		std::vector<std::vector<ca_struct>>  p_carec(n_thr,
-		    std::vector<ca_struct>(VC->ca_recsize));
 		std::vector<std::vector<int>>        p_seed(n_thr, std::vector<int>(3 * natmr));
 		std::vector<std::vector<contactlist>> p_contlist(n_thr, std::vector<contactlist>(GA_CONTLIST_SIZE));
 		std::vector<std::vector<ptindex>>    p_ptorder(n_thr, std::vector<ptindex>(MAX_PT));
@@ -4255,7 +4306,10 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 			p_vc[t].n_scorable = 0;
 			p_vc[t].scorable_cap = natmr;
 			p_vc[t].fastpath_used = 0;
-			p_vc[t].ca_rec    = p_carec[t].data();
+			p_vc[t].ca_recsize = std::max(VC->ca_recsize, 100);
+			p_vc[t].ca_rec    = static_cast<ca_struct*>(
+				std::calloc(static_cast<std::size_t>(p_vc[t].ca_recsize), sizeof(ca_struct)));
+			if (!p_vc[t].ca_rec) throw std::bad_alloc();
 			p_vc[t].seed      = p_seed[t].data();
 			p_vc[t].contlist  = p_contlist[t].data();
 			p_vc[t].ptorder   = p_ptorder[t].data();

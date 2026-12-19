@@ -1668,16 +1668,9 @@ double vcfunction(FA_Global* FA,VC_Global* VC,atom* atoms,resid* residue, std::v
 		FA->contacts[VC->Calc[i].atom->number] =
 			contacts_epoch_mode ? contacts_epoch_current(FA->contacts) : 1;
 
-		// GIST desolvation: accumulate grid-based water displacement energy
-		if (FA->use_gist && FA->gist_evaluator != NULL) {
-			const auto* grid = static_cast<const gist::GISTGrid*>(FA->gist_evaluator);
-			double E_gist = FA->gist_weight *
-				grid->desolvation_energy(
-					atoms[atomzero].coor[0],
-					atoms[atomzero].coor[1],
-					atoms[atomzero].coor[2]);
-			cfs->gist_desolv += E_gist;
-		}
+	// Removed type-confused cast of FA->gist_evaluator (allocated as GISTEvaluator*)
+	// to unrelated gist::GISTGrid*. GIST water displacement is evaluated below via
+	// the typed GISTEvaluator* and routed into cf.gist_desolv.
 
 #if DEBUG_LEVEL > 1
 		printf("CF.SAS is %.3f for %d contacts with contribution %.3f\n",
@@ -1792,15 +1785,19 @@ double vcfunction(FA_Global* FA,VC_Global* VC,atom* atoms,resid* residue, std::v
 */
 	//getchar();
 
-	// GIST water displacement scoring (applied once per evaluation)
+	// GIST water displacement scoring (applied once per evaluation).
+	// score_ligand() returns positive displaced free energy of unfavorable
+	// waters (> 0); in a minimization CF objective, displacing unfavorable
+	// water to bulk lowers free energy (ΔG_displace = −ΔG_water < 0).
 	if(FA->use_gist && FA->gist_evaluator != NULL){
 		const GISTEvaluator* gist =
 			static_cast<const GISTEvaluator*>(FA->gist_evaluator);
-		double gist_score = gist->score_ligand(atoms, FA);
-		// Distribute GIST score to first ligand optres
+		double gist_desolv_energy = -gist->score_ligand(atoms, FA);
+		// Distribute GIST desolvation energy to first ligand optres
 		for(int j=0; j<FA->num_optres; ++j){
 			if(FA->optres[j].type == 1){
-				FA->optres[j].cf.gist += gist_score;
+				FA->optres[j].cf.gist_desolv += gist_desolv_energy;
+				FA->optres[j].cf.gist += gist_desolv_energy;
 				break;
 			}
 		}

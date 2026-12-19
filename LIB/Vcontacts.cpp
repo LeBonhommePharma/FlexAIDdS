@@ -1825,13 +1825,16 @@ void save_areas(const plane* cont, const contactlist* contlist, int NC, int atom
 	int cai;
 	int currindex, previndex, nextindex;
     
-	if((*numcarec) > ((*ca_recsize)-100)) {
-		(*ca_recsize) += 10000;
-		(*ca_rec) = (ca_struct*)realloc((*ca_rec), (*ca_recsize)*sizeof(ca_struct));
-		if(!(*ca_rec)) { 
-			fprintf(stderr,"ERROR: memory allocation error (*ca_rec)\n"); 
+	const int needed = (*numcarec) + 2 * NC + 100;
+	if (needed > (*ca_recsize)) {
+		const int next_size = std::max((*ca_recsize) + 10000, needed);
+		ca_struct* grown = (ca_struct*)realloc((*ca_rec), static_cast<size_t>(next_size) * sizeof(ca_struct));
+		if (!grown) {
+			fprintf(stderr,"ERROR: memory allocation error (*ca_rec)\n");
 			Terminate(2);
 		}
+		(*ca_rec) = grown;
+		(*ca_recsize) = next_size;
 	}
     
 	// first overwrite previous records

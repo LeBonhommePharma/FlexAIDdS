@@ -878,7 +878,9 @@ BoltzmannBatchResult UnifiedHardwareDispatch::compute_boltzmann_batch(
 
     [[maybe_unused]] Backend best = best_backend(KernelType::BOLTZMANN_WEIGHTS);
 #ifdef FLEXAIDS_HAS_METAL_SHANNON
-    if (is_available(Backend::METAL) && energies.size() >= 256) {
+    // Keep normal GA populations (N ~ 1000) on exact FP64 CPU Eigen (~4 µs vs ~300 µs GPU sync
+    // + FP32 truncation); reserve Metal GPU dispatch for large batch arrays (N >= 65536).
+    if (is_available(Backend::METAL) && energies.size() >= 65536) {
         if (ShannonMetalBridge::is_metal_available())
             return boltzmann_metal(energies, beta);
     }
@@ -919,7 +921,7 @@ double UnifiedHardwareDispatch::log_sum_exp_dispatch(std::span<const double> val
         return x_max;
 
 #ifdef FLEXAIDS_HAS_METAL_SHANNON
-    if (n >= 1024 && ShannonMetalBridge::is_metal_available()) {
+    if (n >= 65536 && ShannonMetalBridge::is_metal_available()) {
         std::vector<double> vals(values.begin(), values.end());
         return ShannonMetalBridge::log_sum_exp_metal(vals);
     }

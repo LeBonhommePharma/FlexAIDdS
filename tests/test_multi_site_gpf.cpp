@@ -272,3 +272,79 @@ TEST(MultiSiteGPF, ConcurrentSiteRegistration) {
     // Total log Ξ should be finite
     EXPECT_TRUE(std::isfinite(msgpf.log_Xi()));
 }
+
+// ════════════════════════════════════════════════════════════════════════
+// Wave 0 regressions: exact log-space cooperativity, overflow & selectivity
+// ════════════════════════════════════════════════════════════════════════
+
+TEST(MultiSiteGPF, LargeLogZCoupledNoOverflow) {
+    // Regression: exp(log_Xi) previously overflowed to +inf for log_Z > 709.78
+    MultiSiteGPF msgpf(300.0);
+    msgpf.add_site("S0");
+    msgpf.add_site("S1");
+    msgpf.add_ligand(0, "A", 1000.0);
+    msgpf.add_ligand(1, "B", 1000.0);
+
+    msgpf.set_cooperativity(0, 1, 5.0);
+    EXPECT_TRUE(std::isfinite(msgpf.log_Xi()));
+    EXPECT_NEAR(msgpf.log_Xi(), 2000.0 + std::log(5.0), 1e-6);
+    EXPECT_GE(msgpf.binding_probability(0, "A"), 0.0);
+    EXPECT_LE(msgpf.binding_probability(0, "A"), 1.0);
+
+    msgpf.set_cooperativity(0, 1, 0.2);
+    EXPECT_TRUE(std::isfinite(msgpf.log_Xi()));
+    EXPECT_NEAR(msgpf.log_Xi(), 2000.0 + std::log(0.2), 1e-6);
+    EXPECT_GE(msgpf.binding_probability(0, "A"), 0.0);
+    EXPECT_LE(msgpf.binding_probability(0, "A"), 1.0);
+}
+
+TEST(MultiSiteGPF, NegativeCooperativityExactAndBounded) {
+    // Exact 2-site analytic check: Ξ = 1 + B0 + B1 + ω B0 B1
+    MultiSiteGPF msgpf(300.0);
+    msgpf.add_site("S0");
+    msgpf.add_site("S1");
+    msgpf.add_site("S2");
+    msgpf.add_ligand(0, "A1", 1.0);
+    msgpf.add_ligand(0, "A2", 0.5);
+    msgpf.add_ligand(1, "B1", 1.2);
+    msgpf.add_ligand(2, "C1", 1.2);
+
+    // Strong negative cooperativity across 3 sites previously yielded p < 0
+    // and ignored coupling in log_Xi() and site_occupancy().
+    const double lxi_indep = msgpf.log_Xi();
+    const double occ0_indep = msgpf.site_occupancy(0);
+    msgpf.set_cooperativity(0, 1, 0.05);
+    msgpf.set_cooperativity(0, 2, 0.05);
+
+    EXPECT_LT(msgpf.log_Xi(), lxi_indep);
+    EXPECT_LT(msgpf.site_occupancy(0), occ0_indep);
+
+    for (int s = 0; s < 3; ++s) {
+        double occ = msgpf.site_occupancy(s);
+        EXPECT_GE(occ, 0.0);
+        EXPECT_LE(occ, 1.0);
+    }
+    const double pA1 = msgpf.binding_probability(0, "A1");
+    const double pA2 = msgpf.binding_probability(0, "A2");
+    EXPECT_GE(pA1, 0.0);
+    EXPECT_GE(pA2, 0.0);
+    EXPECT_NEAR(pA1 + pA2, msgpf.site_occupancy(0), 1e-10);
+}
+
+TEST(MultiSiteGPF, CrossSiteSelectivityUsesSecondBestSite) {
+    MultiSiteGPF msgpf(300.0);
+    msgpf.add_site("best");
+    msgpf.add_site("second");
+    msgpf.add_site("worst");
+
+    msgpf.add_ligand(0, "L", 2.0);
+    msgpf.add_ligand(1, "L", 0.0);
+    msgpf.add_ligand(2, "L", -5.0);
+
+    auto analysis = msgpf.cross_site_analysis();
+    ASSERT_EQ(analysis.size(), 1u);
+    const auto& r = analysis[0];
+    EXPECT_EQ(r.best_site_idx, 0);
+    const double expected_ratio = r.site_probabilities[0] / r.site_probabilities[1];
+    EXPECT_NEAR(r.best_site_selectivity, expected_ratio, 1e-10);
+}

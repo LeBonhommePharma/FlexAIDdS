@@ -1,68 +1,70 @@
 #include "flexaid.h"
+#include <algorithm>
+#include <cstring>
 /******************************************************************************
  * SUBROUTINE read_conect reads the conectivity data present in the PDB file
  * in case such information is present.
  ******************************************************************************/
 void read_conect(FA_Global* FA,atom** atoms,char line[]){
-    
-    //char num_char[6];                 /* string to read integer */
-    int i,j;                          /* dumb counter */
-    int atm;                          /* number of the atom we read info */
-    //int atn;                          /* atn is covelently bonded to atm */
-    int tmp[6];
+    if (!FA || !atoms || !(*atoms) || !FA->num_atm || !line) return;
+
+    // Standard PDB CONECT record:
+    //   cols  1- 6: "CONECT"
+    //   cols  7-11: serial number of atom (%5d)
+    //   cols 12-16, 17-21, 22-26, 27-31: up to 4 covalently bonded atom serials (%5d each)
+    const size_t len = strlen(line);
+    if (len < 11) return;
+
     char number[6];
-    unsigned int len;
-    int ncont;
-    
-    //CONECT LINE
-    //CONECT%5d%5d\n
-    len = (int)(strlen(line));
-    //printf("Connection line=%u\n",len);
-    len -= 12; //Remove 'CONECT' and '\n' and First Atom '%5d'
-    ncont = len/5;
-    
-    for(i=0;i<=3;i++){tmp[i]=0;}
-    
-    for(i=0;i<5;i++){
-        number[i]=line[i+6];
+    memcpy(number, line + 6, 5);
+    number[5] = '\0';
+    int atm = 0;
+    if (sscanf(number, "%d", &atm) != 1) return;
+    if (atm <= 0 || atm >= MAX_ATOM_NUMBER) return;
+    const int atm_idx = FA->num_atm[atm];
+    if (atm_idx <= 0 || atm_idx > FA->atm_cnt) return;
+
+    // Trim trailing newline/CR before slicing 5-char partner columns
+    size_t eff_len = len;
+    while (eff_len > 0 && (line[eff_len - 1] == '\n' || line[eff_len - 1] == '\r')) {
+        --eff_len;
     }
-    number[5]='\0';
-    sscanf(number,"%d",&atm);
-    
-    //printf("Atom number[%d] has %d contact(s)\n",atm,ncont);
-    for(i=0;i<ncont;i++){
-        for(j=0;j<5;j++){
-            number[j]=line[i*5+j+11];
-        }
-        number[5]='\0';
-        sscanf(number,"%d",&tmp[i]);
-    }
-    
-    //printf("CONECT atm=%d tmp[0]=%d tmp[1]=%d tmp[2]=%d tmp[3]=%d\n",atm,tmp[0],tmp[1],tmp[2],tmp[3]);
-    
-    int already_bound=0;
-    
-    for(i=0;i<=3;i++){
-        
-        if(tmp[i] != 0 && FA->num_atm[tmp[i]] != 0){
-            
-            already_bound = 0;
-            for(j=1;j<=(*atoms)[FA->num_atm[atm]].bond[0];j++){
-                if((*atoms)[FA->num_atm[atm]].bond[j] == FA->num_atm[tmp[i]]){
-                    already_bound = 1;
-                    break;
-                }
-            }
-            
-            if(!already_bound){
-                (*atoms)[FA->num_atm[atm]].bond[i+1]=FA->num_atm[tmp[i]];
-                (*atoms)[FA->num_atm[atm]].bond[0]++;
-                //printf("Added for atom[%d]:%d\n",atm,tmp[i]);
-            }
-        }else{
-            break;
+    if (eff_len <= 11) return;
+
+    const size_t max_partners = std::min<size_t>((eff_len - 11) / 5, 4);
+    int tmp[4] = {0, 0, 0, 0};
+    for (size_t i = 0; i < max_partners; ++i) {
+        memcpy(number, line + 11 + i * 5, 5);
+        number[5] = '\0';
+        int partner = 0;
+        if (sscanf(number, "%d", &partner) == 1) {
+            tmp[i] = partner;
         }
     }
-    
-    return;
+
+    // atom_struct::bond[7]: bond[0] is total count (0..6), bond[1..6] are atom indices.
+    constexpr int kMaxBondSlots = 6;
+    for (size_t i = 0; i < max_partners; ++i) {
+        const int partner_serial = tmp[i];
+        if (partner_serial <= 0 || partner_serial >= MAX_ATOM_NUMBER) continue;
+        const int partner_idx = FA->num_atm[partner_serial];
+        if (partner_idx <= 0 || partner_idx > FA->atm_cnt || partner_idx == atm_idx) continue;
+
+        int& nbonds = (*atoms)[atm_idx].bond[0];
+        if (nbonds < 0) nbonds = 0;
+        if (nbonds > kMaxBondSlots) nbonds = kMaxBondSlots;
+
+        bool already_bound = false;
+        for (int j = 1; j <= nbonds; ++j) {
+            if ((*atoms)[atm_idx].bond[j] == partner_idx) {
+                already_bound = true;
+                break;
+            }
+        }
+
+        if (!already_bound && nbonds < kMaxBondSlots) {
+            ++nbonds;
+            (*atoms)[atm_idx].bond[nbonds] = partner_idx;
+        }
+    }
 }

@@ -128,6 +128,14 @@ run_argv_capture(const std::vector<std::string>& argv,
     int pipefd[2];
     if (::pipe(pipefd) != 0) return out;
 
+    // Build c_argv BEFORE fork() to avoid non-async-signal-safe heap allocation in child.
+    std::vector<char*> c_argv;
+    c_argv.reserve(argv.size() + 1);
+    for (const auto& s : argv) {
+        c_argv.push_back(const_cast<char*>(s.c_str()));
+    }
+    c_argv.push_back(nullptr);
+
     pid_t pid = ::fork();
     if (pid < 0) {
         ::close(pipefd[0]);
@@ -152,21 +160,21 @@ run_argv_capture(const std::vector<std::string>& argv,
             ::close(devnull_in);
         }
 
-        std::vector<char*> c_argv;
-        c_argv.reserve(argv.size() + 1);
-        for (const auto& s : argv) {
-            c_argv.push_back(const_cast<char*>(s.c_str()));
-        }
-        c_argv.push_back(nullptr);
         ::execvp(c_argv[0], c_argv.data());
         ::_exit(127);
     }
 
     ::close(pipefd[1]);
     char buf[4096];
-    ssize_t n;
-    while ((n = ::read(pipefd[0], buf, sizeof(buf))) > 0) {
-        out.stdout_text.append(buf, static_cast<size_t>(n));
+    for (;;) {
+        ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+        if (n > 0) {
+            out.stdout_text.append(buf, static_cast<size_t>(n));
+        } else if (n == 0) {
+            break;
+        } else if (errno != EINTR) {
+            break;
+        }
     }
     ::close(pipefd[0]);
 

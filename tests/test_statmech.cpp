@@ -980,6 +980,29 @@ TEST_F(StatMechEngineTest, BoltzmannPMFIdenticalCoordinates) {
     EXPECT_GE(populated, 1);
 }
 
+TEST_F(StatMechEngineTest, BoltzmannPMFEmptyBinsAreInfinityNotZero) {
+    // Regression: unoccupied bins previously received F = 0.0 and hijacked
+    // minCoeff(), shifting populated wells to F > 0 while forbidden space sat at 0.
+    std::vector<double> energies = {-12.0, -12.0, -8.0, -8.0};
+    std::vector<double> coords   = {  0.0,   0.0, 10.0, 10.0};
+    auto bins = StatMechEngine::boltzmann_pmf(energies, coords, TEMPERATURE, 5);
+    ASSERT_EQ(bins.size(), 5u);
+
+    // Bin 0 is the deeper populated well -> shifted minimum F = 0.0
+    EXPECT_GT(bins[0].count, 0.0);
+    EXPECT_NEAR(bins[0].free_energy, 0.0, 1e-12);
+
+    // Bins 1, 2, 3 are empty forbidden barriers -> must be +infinity, never 0.0
+    for (int b : {1, 2, 3}) {
+        EXPECT_DOUBLE_EQ(bins[b].count, 0.0);
+        EXPECT_TRUE(std::isinf(bins[b].free_energy) && bins[b].free_energy > 0.0);
+    }
+
+    // Bin 4 is the shallower populated well -> F = (-8) - (-12) = +4.0 kcal/mol
+    EXPECT_GT(bins[4].count, 0.0);
+    EXPECT_NEAR(bins[4].free_energy, 4.0, 1e-9);
+}
+
 // ===========================================================================
 // THERMODYNAMIC INTEGRATION
 // ===========================================================================

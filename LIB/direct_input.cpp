@@ -86,8 +86,7 @@ int setup_direct_input(FA_Global* FA, GB_Global* GB, VC_Global* VC,
     read_pdb(FA, atoms, residue, tmpprotname);
     remove(tmpprotname);
 
-    // Count real atoms per residue
-    (*residue)[FA->res_cnt].latm[0] = FA->atm_cnt - 1;
+    // Count real atoms per residue (read_pdb() already finalized latm[0] = FA->atm_cnt)
     for (k = 1; k <= FA->res_cnt; k++) {
         FA->atm_cnt_real += (*residue)[k].latm[0] - (*residue)[k].fatm[0] + 1;
     }

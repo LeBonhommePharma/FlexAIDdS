@@ -317,3 +317,83 @@ TEST(ChiralDetection, DetectsChiralCarbon) {
         EXPECT_EQ(result[0].reference, Chirality::Unknown);
     }
 }
+
+TEST(ChiralDetection, DetectsChiralCarbonRespectingBondCountSlotZero) {
+    // Regression: detect_stereocenters previously read bond[0] (bond count = 4)
+    // as an atom index instead of iterating bond[1..bond[0]].
+    atom atoms[7] = {};
+    // Central carbon at index 1; substituents at indices 2, 3, 5, 6 (none == 4!)
+    atoms[1].element[0] = 'C';
+    atoms[1].bond[0] = 4;
+    atoms[1].bond[1] = 2;
+    atoms[1].bond[2] = 3;
+    atoms[1].bond[3] = 5;
+    atoms[1].bond[4] = 6;
+
+    atoms[2].element[0] = 'H'; atoms[2].type = 1;
+    atoms[3].element[0] = 'O'; atoms[3].type = 2;
+    atoms[4].element[0] = 'S'; atoms[4].type = 9;  // unbonded decoy at index 4
+    atoms[5].element[0] = 'N'; atoms[5].type = 3;
+    atoms[6].element[0] = 'F'; atoms[6].type = 4;
+
+    auto result = detect_stereocenters(atoms, 7);
+    ASSERT_EQ(result.size(), 1u);
+    EXPECT_EQ(result[0].central_atom_idx, 1);
+    EXPECT_EQ(result[0].substituent_indices[0], 2);
+    EXPECT_EQ(result[0].substituent_indices[1], 3);
+    EXPECT_EQ(result[0].substituent_indices[2], 5);
+    EXPECT_EQ(result[0].substituent_indices[3], 6);
+}
+
+TEST(ChiralCenterGene, InvertCenterSwapsSubtreesWithoutCollision) {
+    // Regular tetrahedron centered at origin (atom 0) with substituents 1,2,3,4
+    // plus a downstream atom 5 bonded to substituent 1 (s0).
+    atom atoms[6] = {};
+    atoms[0].coor[0] = 0.0f;  atoms[0].coor[1] = 0.0f;  atoms[0].coor[2] = 0.0f;
+    atoms[1].coor[0] = 1.0f;  atoms[1].coor[1] = 1.0f;  atoms[1].coor[2] = 1.0f;   // s0
+    atoms[2].coor[0] = 1.0f;  atoms[2].coor[1] = -1.0f; atoms[2].coor[2] = -1.0f;  // s1
+    atoms[3].coor[0] = -1.0f; atoms[3].coor[1] = 1.0f;  atoms[3].coor[2] = -1.0f;  // s2
+    atoms[4].coor[0] = -1.0f; atoms[4].coor[1] = -1.0f; atoms[4].coor[2] = 1.0f;   // s3
+    atoms[5].coor[0] = 2.0f;  atoms[5].coor[1] = 2.0f;  atoms[5].coor[2] = 2.0f;   // child of s0
+
+    atoms[0].bond[0] = 4; atoms[0].bond[1] = 1; atoms[0].bond[2] = 2; atoms[0].bond[3] = 3; atoms[0].bond[4] = 4;
+    atoms[1].bond[0] = 2; atoms[1].bond[1] = 0; atoms[1].bond[2] = 5;
+    atoms[2].bond[0] = 1; atoms[2].bond[1] = 0;
+    atoms[3].bond[0] = 1; atoms[3].bond[1] = 0;
+    atoms[4].bond[0] = 1; atoms[4].bond[1] = 0;
+    atoms[5].bond[0] = 1; atoms[5].bond[1] = 1;
+
+    auto dist = [&](int a, int b) {
+        float dx = atoms[a].coor[0] - atoms[b].coor[0];
+        float dy = atoms[a].coor[1] - atoms[b].coor[1];
+        float dz = atoms[a].coor[2] - atoms[b].coor[2];
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    };
+    auto signed_vol = [&]() {
+        float ax = atoms[1].coor[0] - atoms[4].coor[0], ay = atoms[1].coor[1] - atoms[4].coor[1], az = atoms[1].coor[2] - atoms[4].coor[2];
+        float bx = atoms[2].coor[0] - atoms[4].coor[0], by = atoms[2].coor[1] - atoms[4].coor[1], bz = atoms[2].coor[2] - atoms[4].coor[2];
+        float cx = atoms[3].coor[0] - atoms[4].coor[0], cy = atoms[3].coor[1] - atoms[4].coor[1], cz = atoms[3].coor[2] - atoms[4].coor[2];
+        return ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    };
+
+    const float vol_before = signed_vol();
+    const float d_14_before = dist(1, 4);
+    const float d_15_before = dist(1, 5);
+
+    ChiralCenter c{};
+    c.central_atom_idx = 0;
+    c.substituent_indices[0] = 1;
+    c.substituent_indices[1] = 2;
+    c.substituent_indices[2] = 3;
+    c.substituent_indices[3] = 4;
+    c.assigned = Chirality::S;
+    ChiralCenterGene gene({c});
+
+    gene.apply(atoms);
+
+    // Must invert chirality (flip signed volume) without collapsing s0 onto s3
+    EXPECT_NEAR(signed_vol(), -vol_before, 1e-4f);
+    EXPECT_NEAR(dist(1, 4), d_14_before, 1e-4f);
+    // Downstream substituent bond length must be preserved (subtree moved together)
+    EXPECT_NEAR(dist(1, 5), d_15_before, 1e-4f);
+}

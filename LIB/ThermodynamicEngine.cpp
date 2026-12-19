@@ -123,7 +123,11 @@ ThermoResult ThermodynamicEngine::compute(
     // normalization (baked into r.TdS_shannon) and the ±5-nat TdS_vib clamp.
     // r.H_vct (intensive, per-heavy-atom) is retained as an ITC-comparable
     // diagnostic only; it no longer enters G_bind.
-    r.G_bind         = T_eff_ * r.H_vct_raw - r.TdS_shannon + r.TdS_vib;  // ΔG = T·ΔH_vct − TΔS_conf + TΔS_vib: entropy costs (+TdS), vib gain stabilizes (−)
+    // Empirical proxy objective (NOT a physical kcal/mol ΔG).
+    // Sign convention: ΔG_proxy = T_eff·H_vct_raw − TdS_shannon − TdS_vib, so
+    // vibrational entropy gain (H_rep_bound > H_rep_ref_ ⇒ TdS_vib > 0) lowers
+    // (stabilizes) G_bind and vibrational entropy loss raises (destabilizes) it.
+    r.G_bind         = T_eff_ * r.H_vct_raw - r.TdS_shannon - r.TdS_vib;
     float denom      = r.TdS_shannon + r.TdS_vib;
     r.compensation   = (std::abs(denom) > 1e-6f) ? r.H_vct / denom : 0.0f;
 

@@ -58,16 +58,22 @@ inline bool is_active_contact_type(int t) {
 // appropriate energy vector.
 inline std::vector<float> boltzmann_probabilities(const std::vector<float>& energies, float T) {
     std::vector<float> P(energies.size(), 0.0f);
-    if (energies.empty() || T == 0.0f) return P;
+    if (energies.empty() || !std::isfinite(T) || T <= 0.0f) return P;
 
-    float e_min = *std::min_element(energies.begin(), energies.end());
+    float e_min = std::numeric_limits<float>::infinity();
+    for (float e : energies) {
+        if (std::isfinite(e) && e < e_min) e_min = e;
+    }
+    if (!std::isfinite(e_min)) return P;
+
     double denom = 0.0;
-    std::vector<double> w(energies.size());
+    std::vector<double> w(energies.size(), 0.0);
     for (size_t i = 0; i < energies.size(); ++i) {
+        if (!std::isfinite(energies[i])) continue;
         w[i] = std::exp(-(static_cast<double>(energies[i]) - e_min) / T);
         denom += w[i];
     }
-    if (denom <= 0.0) return P;
+    if (!(denom > 0.0) || !std::isfinite(denom)) return P;
     for (size_t i = 0; i < energies.size(); ++i)
         P[i] = static_cast<float>(w[i] / denom);
     return P;
@@ -91,8 +97,9 @@ inline float weighted_mean(const std::vector<float>& P, const std::vector<float>
 }
 
 // ── Eq. 1: Enthalpy-Entropy Index (Williams et al. 2017, DDT) ──────────
-// I_ES = (ΔH + TΔS) / (ΔH − TΔS), bounded [-1, +1] when ΔH, TΔS finite and
-// not both zero. Guarded against ΔH == TΔS (division by zero).
+// I_ES = (ΔH + TΔS) / (ΔH − TΔS). Note: |I_ES| <= 1 holds when ΔH and TΔS have
+// opposite signs; when they share a sign the ratio can exceed 1 in magnitude.
+// Guarded against ΔH == TΔS (division by zero).
 inline float enthalpy_entropy_index(float dH, float TdS_signed /* already T·ΔS */) {
     float denom = dH - TdS_signed;
     if (std::abs(denom) < 1e-6f) return 0.0f;
@@ -185,7 +192,7 @@ inline std::string classify_binding_regime(float dH, float dS, float T) {
     if (dH > 0.0f && dS < 0.0f) return "no_binding";
     if (dH < 0.0f && dS < 0.0f) return (std::abs(dH) > std::abs(TdS)) ? "enthalpy_driven" : "no_binding";
     if (dH < 0.0f && dS > 0.0f) return "both_favorable";
-    if (dH > 0.0f && dS > 0.0f) return "entropy_driven";
+    if (dH > 0.0f && dS > 0.0f) return (TdS > dH) ? "entropy_driven" : "no_binding";
     return "borderline"; // dH == 0 or dS == 0
 }
 

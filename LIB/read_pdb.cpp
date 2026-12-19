@@ -11,9 +11,6 @@ void read_pdb(FA_Global* FA,atom** atoms,resid** residue, char* pdb_name){
   
   FILE *infile_ptr;        /* pointer to PDB file */
   char buffer[85];         /* input line from PDB file */
-  char name[7];            /* 6 letter field name, e.g. HETATM or ATOM */
-  char resname[4];         /* residue name */
-  int i;                   /* dumb counter */
   char resnumold[5];
 
   // dynamic memory allocation for atoms and residue
@@ -72,17 +69,11 @@ void read_pdb(FA_Global* FA,atom** atoms,resid** residue, char* pdb_name){
 
   strcpy(resnumold,"-999");
   while (fgets(buffer, sizeof(buffer),infile_ptr)!=NULL){
-    for(i=0;i<=5;i++){name[i]=buffer[i];}
-    name[6]='\0';
-
-    for(i=0;i<=2;i++){resname[i]=buffer[17+i];}
-    resname[3]='\0';
-
-    if( strcmp(name,"ATOM  ") == 0){
+    if( strncmp(buffer,"ATOM  ",6) == 0){
       read_coor(FA,atoms,residue,buffer,resnumold);
-    }else if(strcmp(name,"HETATM") == 0){
+    }else if(strncmp(buffer,"HETATM",6) == 0){
       read_coor(FA,atoms,residue,buffer,resnumold);
-    }else if(strcmp(name,"CONECT") == 0){
+    }else if(strncmp(buffer,"CONECT",6) == 0){
       read_conect(FA,atoms,buffer);
     }
   }

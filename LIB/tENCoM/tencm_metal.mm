@@ -73,10 +73,12 @@ bool init() {
                      "GPU kernels unavailable, using CPU fallback\n");
     }
 
-    s_available = true;
-    std::fprintf(stderr, "[tencm_metal] initialized on %s\n",
-                 s_device.name.UTF8String);
-    return true;
+    s_available = (s_contact_pipeline != nil && s_hessian_pipeline != nil);
+    if (s_available) {
+        std::fprintf(stderr, "[tencm_metal] initialized on %s\n",
+                     s_device.name.UTF8String);
+    }
+    return s_available;
 }
 
 void shutdown() {

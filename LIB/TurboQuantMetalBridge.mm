@@ -94,6 +94,7 @@ bool turboquant_metal_batch_quantize(
     auto& st = metal_state();
     if (!st.init()) return false;
 
+    @autoreleasepool {
     id<MTLDevice> dev = st.device;
 
     // ── Create buffers ──────────────────────────────────────────────────
@@ -167,6 +168,7 @@ bool turboquant_metal_batch_quantize(
     std::memcpy(out_norms,   buf_norm.contents, norm_bytes);
 
     return true;
+    } // @autoreleasepool
 }
 
 // =============================================================================
@@ -187,6 +189,7 @@ bool turboquant_metal_batch_dequantize(
     auto& st = metal_state();
     if (!st.init()) return false;
 
+    @autoreleasepool {
     id<MTLDevice> dev = st.device;
 
     const size_t pit_bytes  = static_cast<size_t>(d) * d * sizeof(float);
@@ -252,6 +255,7 @@ bool turboquant_metal_batch_dequantize(
     std::memcpy(out_data, buf_out.contents, out_bytes);
 
     return true;
+    } // @autoreleasepool
 }
 
 #else // FLEXAIDS_USE_METAL not defined

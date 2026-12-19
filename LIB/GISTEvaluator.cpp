@@ -199,8 +199,8 @@ double GISTEvaluator::score_ligand(const atom_struct* atoms,
 
     double total = 0.0;
 
-    // Iterate all atoms and score those belonging to the ligand
-    for (int i = 0; i < FA->atm_cnt_real; ++i) {
+    // Iterate 1-based FlexAID atoms [1..atm_cnt] and score ligand atoms
+    for (int i = 1; i <= FA->atm_cnt; ++i) {
         // Only score ligand atoms (optres type == 1)
         if (atoms[i].optres == nullptr) continue;
         if (atoms[i].optres->type != 1) continue;

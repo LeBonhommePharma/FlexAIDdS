@@ -917,17 +917,30 @@ double DualAssemblyEngine::compute_partial_cf(int n_grown_residues) const {
 
     // Limit scoring to the first n_score residues (those grown so far).
     // optres[] is ordered by residue index; trim the active count.
-    FA_->num_optres = std::min(n_score, saved_num_optres);
+    const int active_optres = std::min(n_score, saved_num_optres);
+    FA_->num_optres = active_optres;
 
     std::vector<std::pair<int,int>> intraclashes;
     bool error = false;
-    double cf_val = vcfunction(FA_, VC_, atoms_, residues_, intraclashes, &error);
+    vcfunction(FA_, VC_, atoms_, residues_, intraclashes, &error);
+
+    // vcfunction() returns 0.0 on success and accumulates scores into
+    // FA_->optres[j].cf; sum the active optres channels before restoring count.
+    double cf_val = 0.0;
+    if (!error && FA_->optres != nullptr) {
+        for (int j = 0; j < active_optres; ++j) {
+            const cfstr& c = FA_->optres[j].cf;
+            cf_val += c.com + c.wal + c.sas + c.con + c.elec
+                    + c.hbond + c.gist_desolv + c.metal_coord
+                    + c.entropy + c.pb_clash;
+        }
+    }
 
     // Restore original optres count
     FA_->num_optres = saved_num_optres;
 
     if (error) return 0.0;
-    return cf_val; // kcal/mol (attractive values are negative)
+    return cf_val; // CF_AU proxy score (attractive values are negative)
 }
 
 // ─── compute_growth_entropy ───────────────────────────────────────────────────

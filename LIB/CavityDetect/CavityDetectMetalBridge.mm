@@ -44,6 +44,7 @@ bool cavity_detect_metal_dispatch(
     out_spheres.clear();
     if (n_atoms < 2) return false;
 
+    @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return false;
 
@@ -155,6 +156,7 @@ bool cavity_detect_metal_dispatch(
     }
 
     return true;
+    } // @autoreleasepool
 }
 
 #else // FLEXAIDS_USE_METAL not defined

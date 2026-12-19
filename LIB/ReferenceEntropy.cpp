@@ -106,9 +106,13 @@ ReferenceEntropyCorrection compute_reference_correction(
     auto lig = compute_ligand_solution_entropy(n_rotatable_bonds, temperature_K);
     auto cra = compute_cratic_entropy(temperature_K);
 
-    c.T_dS_receptor = rec.T_S_conf;
-    c.T_dS_ligand   = lig.T_S_rot;
-    c.T_dS_cratic   = cra.T_S_cratic;
+    // Unbound conformational entropy contributes −T·S_free to the unbound
+    // reference free energy F_ref = H_ref − T·S_free. Subtracting F_ref in
+    // ΔG_bind = F_complex − F_ref adds POSITIVE penalties +T·S_free > 0
+    // (i.e. −T·ΔS_loss = −(−T·S_free) > 0), matching the positive cratic penalty.
+    c.T_dS_receptor = -rec.T_S_conf;   // +T·S_conf_apo >= 0 (penalty on ΔG)
+    c.T_dS_ligand   = -lig.T_S_rot;    // +T·S_rot_free >= 0 (penalty on ΔG)
+    c.T_dS_cratic   = cra.T_S_cratic;  // +T·S_cratic   >= 0 (penalty on ΔG)
     c.T_dS_total    = c.T_dS_receptor + c.T_dS_ligand + c.T_dS_cratic;
 
     // Claim firewall (see LIB/statmech.h ScientificProvenance).

@@ -716,34 +716,31 @@ std::vector<WHAMBin> StatMechEngine::boltzmann_pmf(
     }
 
     // Free energy per bin: F_b = −kT ln( weighted_count_b / raw_count_b )
-    // Iterative self-consistency (single-window simplification)
-    std::vector<double> f_old(static_cast<std::size_t>(n_bins), 0.0);
-    std::vector<double> f_new(static_cast<std::size_t>(n_bins), 0.0);
+    // Empty (unsampled / forbidden) bins receive +infinity so shifting by the
+    // occupied minimum never places the global minimum F = 0 in empty space.
+    const double kT = kB_kcal * temperature;
+    const double pos_inf = std::numeric_limits<double>::infinity();
+    std::vector<double> f_new(static_cast<std::size_t>(n_bins), pos_inf);
+    double min_occupied = pos_inf;
 
-    for (int iter = 0; iter < max_iter; ++iter) {
-        // Eigen vectorised WHAM self-consistency update
-        Eigen::Map<const Eigen::ArrayXd> rc(raw_count.data(), n_bins);
-        Eigen::Map<const Eigen::ArrayXd> bs(boltz_sum.data(), n_bins);
-        Eigen::Map<Eigen::ArrayXd> fn(f_new.data(), n_bins);
-        Eigen::Map<Eigen::ArrayXd> fo(f_old.data(), n_bins);
-
-        // F_b = -kT * ln(boltz_sum_b / raw_count_b) where raw_count_b > 0
-        auto occupied = (rc > 0.0);
-        Eigen::ArrayXd safe_rc = occupied.select(rc, Eigen::ArrayXd::Ones(n_bins));
-        fn = occupied.select(
-            -(kB_kcal * temperature) * (bs / safe_rc).log(),
-            Eigen::ArrayXd::Zero(n_bins));
-
-        // Shift so minimum = 0
-        fn -= fn.minCoeff();
-
-        // Check convergence
-        {
-            double maxdiff = (fn - fo).abs().maxCoeff();
-            fo = fn;
-            if (maxdiff < tolerance) break;
+    for (int b = 0; b < n_bins; ++b) {
+        const std::size_t idx = static_cast<std::size_t>(b);
+        if (raw_count[idx] > 0.0 && boltz_sum[idx] > 0.0) {
+            const double val = -kT * std::log(boltz_sum[idx] / raw_count[idx]);
+            f_new[idx] = val;
+            if (val < min_occupied) min_occupied = val;
         }
     }
+    if (std::isfinite(min_occupied)) {
+        for (int b = 0; b < n_bins; ++b) {
+            const std::size_t idx = static_cast<std::size_t>(b);
+            if (std::isfinite(f_new[idx])) {
+                f_new[idx] -= min_occupied;
+            }
+        }
+    }
+    (void)max_iter;
+    (void)tolerance;
 
     // Build output
     std::vector<WHAMBin> result(static_cast<std::size_t>(n_bins));

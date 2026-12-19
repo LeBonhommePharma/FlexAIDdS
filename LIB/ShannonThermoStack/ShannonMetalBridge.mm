@@ -136,47 +136,54 @@ double compute_shannon_entropy_metal(const std::vector<double>& energies,
     if (num_bins <= 0) num_bins = 20;
 
     auto& ctx = get_context();
-    if (!ctx.valid || !ctx.histogramPipeline) {
+    // shannon_metal.metal declares threadgroup atomic_int local_bins[256]
+    if (!ctx.valid || !ctx.histogramPipeline || num_bins > 256) {
         return cpu_shannon_fallback(energies, num_bins);
     }
 
-    NSUInteger n = energies.size();
-    float min_v = static_cast<float>(*std::min_element(energies.begin(), energies.end()));
-    float max_v = static_cast<float>(*std::max_element(energies.begin(), energies.end()));
-    if (max_v - min_v < 1e-12f) return 0.0;
-    float bw = (max_v - min_v) / num_bins + 1e-10f;
+    @autoreleasepool {
+        NSUInteger n = energies.size();
+        uint32_t n32 = static_cast<uint32_t>(n);
+        float min_v = static_cast<float>(*std::min_element(energies.begin(), energies.end()));
+        float max_v = static_cast<float>(*std::max_element(energies.begin(), energies.end()));
+        if (max_v - min_v < 1e-12f) return 0.0;
+        float bw = (max_v - min_v) / num_bins + 1e-10f;
 
-    // Convert double → float for GPU
-    std::vector<float> energies_f = to_float(energies);
+        // Convert double → float for GPU
+        std::vector<float> energies_f = to_float(energies);
 
-    id<MTLBuffer> energy_buf = [ctx.device newBufferWithBytes:energies_f.data()
-                                                       length:n * sizeof(float)
-                                                      options:MTLResourceStorageModeShared];
-    id<MTLBuffer> bin_buf = [ctx.device newBufferWithLength:num_bins * sizeof(int)
-                                                    options:MTLResourceStorageModeShared];
-    memset(bin_buf.contents, 0, num_bins * sizeof(int));
+        id<MTLBuffer> energy_buf = [ctx.device newBufferWithBytes:energies_f.data()
+                                                           length:n * sizeof(float)
+                                                          options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bin_buf = [ctx.device newBufferWithLength:num_bins * sizeof(int)
+                                                        options:MTLResourceStorageModeShared];
+        if (!energy_buf || !bin_buf) {
+            return cpu_shannon_fallback(energies, num_bins);
+        }
+        memset(bin_buf.contents, 0, num_bins * sizeof(int));
 
-    id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
-    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
 
-    [enc setComputePipelineState:ctx.histogramPipeline];
-    [enc setBuffer:energy_buf offset:0 atIndex:0];
-    [enc setBuffer:bin_buf    offset:0 atIndex:1];
-    [enc setBytes:&n          length:sizeof(NSUInteger) atIndex:2];
-    [enc setBytes:&num_bins   length:sizeof(int)        atIndex:3];
-    [enc setBytes:&min_v      length:sizeof(float)      atIndex:4];
-    [enc setBytes:&bw         length:sizeof(float)      atIndex:5];
+        [enc setComputePipelineState:ctx.histogramPipeline];
+        [enc setBuffer:energy_buf offset:0 atIndex:0];
+        [enc setBuffer:bin_buf    offset:0 atIndex:1];
+        [enc setBytes:&n32        length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&num_bins   length:sizeof(int)      atIndex:3];
+        [enc setBytes:&min_v      length:sizeof(float)    atIndex:4];
+        [enc setBytes:&bw         length:sizeof(float)    atIndex:5];
 
-    MTLSize tpg = MTLSizeMake(256, 1, 1);
-    MTLSize ng  = MTLSizeMake((n + 255) / 256, 1, 1);
-    [enc dispatchThreadgroups:ng threadsPerThreadgroup:tpg];
-    [enc endEncoding];
-    [cmd commit];
-    [cmd waitUntilCompleted];
+        MTLSize tpg = MTLSizeMake(256, 1, 1);
+        MTLSize ng  = MTLSizeMake((n + 255) / 256, 1, 1);
+        [enc dispatchThreadgroups:ng threadsPerThreadgroup:tpg];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
 
-    int* bin_data = static_cast<int*>(bin_buf.contents);
-    std::vector<int> bins(bin_data, bin_data + num_bins);
-    return cpu_shannon_from_bins(bins);
+        int* bin_data = static_cast<int*>(bin_buf.contents);
+        std::vector<int> bins(bin_data, bin_data + num_bins);
+        return cpu_shannon_from_bins(bins);
+    }
 }
 
 // ─── Boltzmann weights (GPU) ────────────────────────────────────────────────
@@ -198,7 +205,6 @@ std::vector<double> compute_boltzmann_weights_metal(
     // Pre-compute E_min on CPU (single pass)
     E_min = *std::min_element(energies.begin(), energies.end());
     float neg_beta_f = static_cast<float>(-beta);
-    float E_min_f = static_cast<float>(E_min);
 
     if (!ctx.valid || !ctx.boltzmannPipeline) {
         // CPU fallback
@@ -210,71 +216,76 @@ std::vector<double> compute_boltzmann_weights_metal(
         return weights;
     }
 
-    // Convert double → float for GPU
-    std::vector<float> energies_f = to_float(energies);
-
-    // GPU path
-    id<MTLBuffer> energy_buf = [ctx.device newBufferWithBytes:energies_f.data()
-                                                       length:n * sizeof(float)
-                                                      options:MTLResourceStorageModeShared];
-    id<MTLBuffer> weight_buf = [ctx.device newBufferWithLength:n * sizeof(float)
-                                                       options:MTLResourceStorageModeShared];
-
-    id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
-    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-
-    [enc setComputePipelineState:ctx.boltzmannPipeline];
-    [enc setBuffer:energy_buf  offset:0 atIndex:0];
-    [enc setBuffer:weight_buf  offset:0 atIndex:1];
-    uint32_t n32 = static_cast<uint32_t>(n);
-    [enc setBytes:&n32       length:sizeof(uint32_t) atIndex:2];
-    [enc setBytes:&neg_beta_f length:sizeof(float)    atIndex:3];
-    [enc setBytes:&E_min_f   length:sizeof(float)     atIndex:4];
-
-    MTLSize tpg = MTLSizeMake(256, 1, 1);
-    MTLSize ng  = MTLSizeMake((n + 255) / 256, 1, 1);
-    [enc dispatchThreadgroups:ng threadsPerThreadgroup:tpg];
-    [enc endEncoding];
-
-    // If sum reduction pipeline is available, use GPU for sum too
-    if (ctx.sumReducePipeline && n > 1024) {
-        NSUInteger numGroups = (n + 255) / 256;
-        id<MTLBuffer> partial_buf = [ctx.device newBufferWithLength:numGroups * sizeof(float)
-                                                            options:MTLResourceStorageModeShared];
-
-        id<MTLComputeCommandEncoder> enc2 = [cmd computeCommandEncoder];
-        [enc2 setComputePipelineState:ctx.sumReducePipeline];
-        [enc2 setBuffer:weight_buf   offset:0 atIndex:0];
-        [enc2 setBuffer:partial_buf  offset:0 atIndex:1];
-        [enc2 setBytes:&n32          length:sizeof(uint32_t) atIndex:2];
-        [enc2 dispatchThreadgroups:MTLSizeMake(numGroups, 1, 1) threadsPerThreadgroup:tpg];
-        [enc2 endEncoding];
-
-        [cmd commit];
-        [cmd waitUntilCompleted];
-
-        // Final sum on CPU from partial sums (small array, float→double)
-        float* partials = static_cast<float*>(partial_buf.contents);
-        sum_w = 0.0;
-        for (NSUInteger i = 0; i < numGroups; ++i)
-            sum_w += static_cast<double>(partials[i]);
-    } else {
-        [cmd commit];
-        [cmd waitUntilCompleted];
-
-        // Sum on CPU (float→double)
-        float* w = static_cast<float*>(weight_buf.contents);
-        sum_w = 0.0;
+    @autoreleasepool {
+        // Subtract E_min in FP64 on host before narrowing to FP32 to preserve precision.
+        std::vector<float> shifted_f(n);
         for (NSUInteger i = 0; i < n; ++i)
-            sum_w += static_cast<double>(w[i]);
-    }
+            shifted_f[i] = static_cast<float>(energies[i] - E_min);
+        float zero_f = 0.0f;
 
-    // Copy results (float→double)
-    float* w = static_cast<float*>(weight_buf.contents);
-    std::vector<double> weights(n);
-    for (NSUInteger i = 0; i < n; ++i)
-        weights[i] = static_cast<double>(w[i]);
-    return weights;
+        // GPU path
+        id<MTLBuffer> energy_buf = [ctx.device newBufferWithBytes:shifted_f.data()
+                                                           length:n * sizeof(float)
+                                                          options:MTLResourceStorageModeShared];
+        id<MTLBuffer> weight_buf = [ctx.device newBufferWithLength:n * sizeof(float)
+                                                           options:MTLResourceStorageModeShared];
+
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+
+        [enc setComputePipelineState:ctx.boltzmannPipeline];
+        [enc setBuffer:energy_buf  offset:0 atIndex:0];
+        [enc setBuffer:weight_buf  offset:0 atIndex:1];
+        uint32_t n32 = static_cast<uint32_t>(n);
+        [enc setBytes:&n32       length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&neg_beta_f length:sizeof(float)    atIndex:3];
+        [enc setBytes:&zero_f    length:sizeof(float)     atIndex:4];
+
+        MTLSize tpg = MTLSizeMake(256, 1, 1);
+        MTLSize ng  = MTLSizeMake((n + 255) / 256, 1, 1);
+        [enc dispatchThreadgroups:ng threadsPerThreadgroup:tpg];
+        [enc endEncoding];
+
+        // If sum reduction pipeline is available, use GPU for sum too
+        if (ctx.sumReducePipeline && n > 1024) {
+            NSUInteger numGroups = (n + 255) / 256;
+            id<MTLBuffer> partial_buf = [ctx.device newBufferWithLength:numGroups * sizeof(float)
+                                                                options:MTLResourceStorageModeShared];
+
+            id<MTLComputeCommandEncoder> enc2 = [cmd computeCommandEncoder];
+            [enc2 setComputePipelineState:ctx.sumReducePipeline];
+            [enc2 setBuffer:weight_buf   offset:0 atIndex:0];
+            [enc2 setBuffer:partial_buf  offset:0 atIndex:1];
+            [enc2 setBytes:&n32          length:sizeof(uint32_t) atIndex:2];
+            [enc2 dispatchThreadgroups:MTLSizeMake(numGroups, 1, 1) threadsPerThreadgroup:tpg];
+            [enc2 endEncoding];
+
+            [cmd commit];
+            [cmd waitUntilCompleted];
+
+            // Final sum on CPU from partial sums (small array, float→double)
+            float* partials = static_cast<float*>(partial_buf.contents);
+            sum_w = 0.0;
+            for (NSUInteger i = 0; i < numGroups; ++i)
+                sum_w += static_cast<double>(partials[i]);
+        } else {
+            [cmd commit];
+            [cmd waitUntilCompleted];
+
+            // Sum on CPU (float→double)
+            float* w = static_cast<float*>(weight_buf.contents);
+            sum_w = 0.0;
+            for (NSUInteger i = 0; i < n; ++i)
+                sum_w += static_cast<double>(w[i]);
+        }
+
+        // Copy results (float→double)
+        float* w = static_cast<float*>(weight_buf.contents);
+        std::vector<double> weights(n);
+        for (NSUInteger i = 0; i < n; ++i)
+            weights[i] = static_cast<double>(w[i]);
+        return weights;
+    }
 }
 
 // ─── Log-sum-exp (GPU) ─────────────────────────────────────────────────────
@@ -296,41 +307,46 @@ double log_sum_exp_metal(const std::vector<double>& values) {
         return x_max + std::log(sum);
     }
 
-    // Convert double → float for GPU
-    std::vector<float> values_f = to_float(values);
-    float x_max_f = static_cast<float>(x_max);
+    @autoreleasepool {
+        // Subtract x_max in FP64 on host before narrowing to FP32 so large |x_max|
+        // does not destroy precision in (v - x_max).
+        std::vector<float> shifted_f(n);
+        for (NSUInteger i = 0; i < n; ++i)
+            shifted_f[i] = static_cast<float>(values[i] - x_max);
+        float zero_f = 0.0f;
 
-    // GPU: compute exp(x - x_max) then sum
-    id<MTLBuffer> val_buf = [ctx.device newBufferWithBytes:values_f.data()
-                                                    length:n * sizeof(float)
-                                                   options:MTLResourceStorageModeShared];
-    id<MTLBuffer> exp_buf = [ctx.device newBufferWithLength:n * sizeof(float)
-                                                    options:MTLResourceStorageModeShared];
+        // GPU: compute exp(shifted - 0) then sum
+        id<MTLBuffer> val_buf = [ctx.device newBufferWithBytes:shifted_f.data()
+                                                        length:n * sizeof(float)
+                                                       options:MTLResourceStorageModeShared];
+        id<MTLBuffer> exp_buf = [ctx.device newBufferWithLength:n * sizeof(float)
+                                                        options:MTLResourceStorageModeShared];
 
-    id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
-    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
 
-    uint32_t n32 = static_cast<uint32_t>(n);
-    [enc setComputePipelineState:ctx.logSumExpPipeline];
-    [enc setBuffer:val_buf offset:0 atIndex:0];
-    [enc setBuffer:exp_buf offset:0 atIndex:1];
-    [enc setBytes:&n32     length:sizeof(uint32_t) atIndex:2];
-    [enc setBytes:&x_max_f length:sizeof(float)    atIndex:3];
+        uint32_t n32 = static_cast<uint32_t>(n);
+        [enc setComputePipelineState:ctx.logSumExpPipeline];
+        [enc setBuffer:val_buf offset:0 atIndex:0];
+        [enc setBuffer:exp_buf offset:0 atIndex:1];
+        [enc setBytes:&n32     length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&zero_f  length:sizeof(float)    atIndex:3];
 
-    MTLSize tpg = MTLSizeMake(256, 1, 1);
-    MTLSize ng  = MTLSizeMake((n + 255) / 256, 1, 1);
-    [enc dispatchThreadgroups:ng threadsPerThreadgroup:tpg];
-    [enc endEncoding];
-    [cmd commit];
-    [cmd waitUntilCompleted];
+        MTLSize tpg = MTLSizeMake(256, 1, 1);
+        MTLSize ng  = MTLSizeMake((n + 255) / 256, 1, 1);
+        [enc dispatchThreadgroups:ng threadsPerThreadgroup:tpg];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
 
-    // CPU sum of exp-shifted values (float→double)
-    float* exp_data = static_cast<float*>(exp_buf.contents);
-    double sum = 0.0;
-    for (NSUInteger i = 0; i < n; ++i)
-        sum += static_cast<double>(exp_data[i]);
+        // CPU sum of exp-shifted values (float→double)
+        float* exp_data = static_cast<float*>(exp_buf.contents);
+        double sum = 0.0;
+        for (NSUInteger i = 0; i < n; ++i)
+            sum += static_cast<double>(exp_data[i]);
 
-    return x_max + std::log(sum);
+        return x_max + std::log(sum);
+    }
 }
 
 // ─── Utility ────────────────────────────────────────────────────────────────
