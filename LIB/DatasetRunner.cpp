@@ -421,6 +421,14 @@ pid_t SubprocessGuard::fork_exec_argv(const std::vector<std::string>& argv) {
 #ifndef _MSC_VER
     if (argv.empty() || argv[0].empty()) return -1;
 
+    // Build argv pointer array BEFORE fork() so child runs only async-signal-safe calls.
+    std::vector<char*> c_argv;
+    c_argv.reserve(argv.size() + 1);
+    for (const auto& s : argv) {
+        c_argv.push_back(const_cast<char*>(s.c_str()));
+    }
+    c_argv.push_back(nullptr);
+
     pid_t pid = fork();
     if (pid < 0) return -1;
 
@@ -431,12 +439,6 @@ pid_t SubprocessGuard::fork_exec_argv(const std::vector<std::string>& argv) {
         ::signal(SIGTERM, SIG_DFL);
         ::signal(SIGINT, SIG_DFL);
 
-        std::vector<char*> c_argv;
-        c_argv.reserve(argv.size() + 1);
-        for (const auto& s : argv) {
-            c_argv.push_back(const_cast<char*>(s.c_str()));
-        }
-        c_argv.push_back(nullptr);
         ::execvp(c_argv[0], c_argv.data());
         ::_exit(127);
     }
@@ -5451,9 +5453,12 @@ std::vector<DatasetEntry> DatasetRunner::fetch_bindingdb_itc() {
         }
 
         if (downloaded && fs::exists(zip_path)) {
-            // Unzip
-            std::string cmd = "cd \"" + itc_dir + "\" && unzip -o \"" + zip_path + "\" 2>&1";
-            exec_cmd(cmd);
+            // Unzip without shell interpolation (prevents command injection via cache_dir_)
+            SubprocessGuard guard;
+            pid_t uz_pid = guard.fork_exec_argv({"unzip", "-o", "-d", itc_dir, zip_path});
+            if (uz_pid > 0) {
+                guard.wait_with_timeout(uz_pid, 300);
+            }
 
             // Find the TSV file (name may vary)
             for (const auto& entry : fs::directory_iterator(itc_dir)) {

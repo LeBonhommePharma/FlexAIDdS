@@ -347,3 +347,41 @@ TEST_F(GISTEvaluatorTest, DXWithComments) {
     EXPECT_EQ(g.nx, 2);
     EXPECT_NEAR(g.spacing, 0.5, 0.01);
 }
+
+TEST_F(GISTEvaluatorTest, ScoreLigandUsesOneBasedIndexingUpToAtmCnt) {
+    // Regression: score_ligand() previously looped i = 0..atm_cnt_real-1,
+    // reading sentinel atoms[0] and skipping atoms[atm_cnt].
+    int n = 27;
+    std::vector<double> dg_data(n, 0.0);
+    std::vector<double> rho_data(n, 0.0);
+    dg_data[13] = 3.0;
+    rho_data[13] = 6.0;
+
+    std::string dg_path = tmp_dir + "/dg_1based.dx";
+    std::string rho_path = tmp_dir + "/rho_1based.dx";
+    write_dx(dg_path, dg_data);
+    write_dx(rho_path, rho_data);
+
+    ASSERT_TRUE(gist.load_dx(dg_path, rho_path));
+    gist.divisor = 2.0;
+    gist.weight = 1.0;
+
+    FA_Global FA{};
+    FA.atm_cnt = 2;
+    FA.atm_cnt_real = 1; // terminal ligand atom at index 2 (> atm_cnt_real-1)
+    OptRes lig_opt{};
+    lig_opt.type = 1;
+
+    atom atoms[3] = {};
+    // Sentinel index 0 must NOT be scored even if populated
+    atoms[0].optres = &lig_opt;
+    atoms[0].coor[0] = 1.0f; atoms[0].coor[1] = 1.0f; atoms[0].coor[2] = 1.0f;
+    atoms[0].radius = 2.0f;
+    // Index 2 is the real ligand atom
+    atoms[2].optres = &lig_opt;
+    atoms[2].coor[0] = 1.0f; atoms[2].coor[1] = 1.0f; atoms[2].coor[2] = 1.0f;
+    atoms[2].radius = 2.0f;
+
+    const double total = gist.score_ligand(atoms, &FA);
+    EXPECT_NEAR(total, 3.0, EPS);
+}

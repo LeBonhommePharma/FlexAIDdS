@@ -25,6 +25,7 @@ struct MetalRMSDContext {
     id<MTLDevice>               device;
     id<MTLCommandQueue>         queue;
     id<MTLComputePipelineState> pairwisePipeline;
+    id<MTLComputePipelineState> tiledPipeline;
     bool                        valid;
     std::string                 deviceInfo;
 };
@@ -35,33 +36,39 @@ static MetalRMSDContext& get_context() {
 
     std::call_once(flag, [&] {
         ctx.valid = false;
+        @autoreleasepool {
+            ctx.device = MTLCreateSystemDefaultDevice();
+            if (!ctx.device) return;
 
-        ctx.device = MTLCreateSystemDefaultDevice();
-        if (!ctx.device) return;
+            ctx.queue = [ctx.device newCommandQueue];
+            if (!ctx.queue) return;
 
-        ctx.queue = [ctx.device newCommandQueue];
-        if (!ctx.queue) return;
+            // Load the MetalRMSD.metallib (path injected by CMake at build time)
+            NSError* err = nil;
+            NSString* metallib_path = @METALRMSD_METALLIB_PATH;
+            NSURL* metallib_url = [NSURL fileURLWithPath:metallib_path];
+            id<MTLLibrary> lib = [ctx.device newLibraryWithURL:metallib_url error:&err];
 
-        // Load the MetalRMSD.metallib (path injected by CMake at build time)
-        NSError* err = nil;
-        NSString* metallib_path = @METALRMSD_METALLIB_PATH;
-        NSURL* metallib_url = [NSURL fileURLWithPath:metallib_path];
-        id<MTLLibrary> lib = [ctx.device newLibraryWithURL:metallib_url error:&err];
+            if (!lib) {
+                // Fallback: try default library (shader compiled into app bundle)
+                lib = [ctx.device newDefaultLibrary];
+            }
+            if (!lib) return;
 
-        if (!lib) {
-            // Fallback: try default library (shader compiled into app bundle)
-            lib = [ctx.device newDefaultLibrary];
+            id<MTLFunction> fn = [lib newFunctionWithName:@"pairwise_rmsd_squared"];
+            if (!fn) return;
+
+            ctx.pairwisePipeline = [ctx.device newComputePipelineStateWithFunction:fn error:&err];
+            if (!ctx.pairwisePipeline) return;
+
+            id<MTLFunction> tiledFn = [lib newFunctionWithName:@"pairwise_rmsd_squared_tiled"];
+            if (tiledFn) {
+                ctx.tiledPipeline = [ctx.device newComputePipelineStateWithFunction:tiledFn error:&err];
+            }
+
+            ctx.valid = true;
+            ctx.deviceInfo = std::string([[ctx.device name] UTF8String]);
         }
-        if (!lib) return;
-
-        id<MTLFunction> fn = [lib newFunctionWithName:@"pairwise_rmsd_squared"];
-        if (!fn) return;
-
-        ctx.pairwisePipeline = [ctx.device newComputePipelineStateWithFunction:fn error:&err];
-        if (!ctx.pairwisePipeline) return;
-
-        ctx.valid = true;
-        ctx.deviceInfo = std::string([[ctx.device name] UTF8String]);
     });
 
     return ctx;
@@ -100,6 +107,7 @@ static bool gpu_pairwise_rmsd_single(const float* coords, int n_conf, int n_atom
     auto& ctx = get_context();
     if (!ctx.valid || !ctx.pairwisePipeline) return false;
 
+    @autoreleasepool {
     NSUInteger N = static_cast<NSUInteger>(n_conf);
     NSUInteger M3 = static_cast<NSUInteger>(n_atoms) * 3;
     uint64_t total_pairs = static_cast<uint64_t>(N) * (N - 1) / 2;
@@ -160,6 +168,7 @@ static bool gpu_pairwise_rmsd_single(const float* coords, int n_conf, int n_atom
     }
 
     return true;
+    }
 }
 
 // ─── GPU pairwise RMSD (tiled, N > 4096) ────────────────────────────────────
@@ -192,27 +201,12 @@ static bool gpu_pairwise_rmsd_tiled(const float* coords, int n_conf, int n_atoms
     const NSUInteger tile_size = 512;
     float inv_n_atoms = 1.0f / static_cast<float>(n_atoms);
 
-    // We need the tiled kernel pipeline
-    NSError* err = nil;
-    NSString* metallib_path = @METALRMSD_METALLIB_PATH;
-    NSURL* metallib_url = [NSURL fileURLWithPath:metallib_path];
-    id<MTLLibrary> lib = [ctx.device newLibraryWithURL:metallib_url error:&err];
-    if (!lib) {
-        lib = [ctx.device newDefaultLibrary];
-    }
-    if (!lib) return false;
-
-    id<MTLFunction> tiledFn = [lib newFunctionWithName:@"pairwise_rmsd_squared_tiled"];
-    if (!tiledFn) {
-        // No tiled kernel — fall back to CPU for safety
-        return false;
-    }
-
-    id<MTLComputePipelineState> tiledPipeline =
-        [ctx.device newComputePipelineStateWithFunction:tiledFn error:&err];
+    // Use cached tiled pipeline (no per-call metallib reload/recompilation)
+    id<MTLComputePipelineState> tiledPipeline = ctx.tiledPipeline;
     if (!tiledPipeline) return false;
 
     for (NSUInteger row_start = 0; row_start < N; row_start += tile_size) {
+      @autoreleasepool {
         NSUInteger row_end = std::min(row_start + tile_size, N);
 
         // Count pairs in this tile
@@ -266,6 +260,7 @@ static bool gpu_pairwise_rmsd_tiled(const float* coords, int n_conf, int n_atoms
                 ++idx;
             }
         }
+      } // @autoreleasepool
     }
 
     return true;

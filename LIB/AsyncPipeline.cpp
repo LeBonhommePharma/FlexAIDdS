@@ -47,8 +47,12 @@ void AsyncPipeline::start()
 
 void AsyncPipeline::stop()
 {
-    // Set shutdown flag so workers drain the queue then exit.
-    shutdown_requested_.store(true, std::memory_order_release);
+    // Lock mutex_ before toggling shutdown_requested_ so workers cannot observe
+    // false, miss notify_all(), and sleep forever (lost-wakeup deadlock).
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        shutdown_requested_.store(true, std::memory_order_release);
+    }
     cv_not_empty_.notify_all();
     cv_not_full_.notify_all();
 

@@ -7,7 +7,9 @@
 
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <numeric>
+#include <stdexcept>
 
 namespace target {
 
@@ -101,97 +103,165 @@ double MultiSiteGPF::cooperativity(int site_a, int site_b) const
     return coupling_[site_a][site_b];
 }
 
+// ── Exact log-space helpers for coupled multi-site grand partition function ──
+namespace {
+
+constexpr double kNegInf = -std::numeric_limits<double>::infinity();
+constexpr int kMaxExactCoupledComponentSites = 16;
+
+double log_sum_exp_vec(const std::vector<double>& vals)
+{
+    double m = kNegInf;
+    for (double v : vals) {
+        if (v > m) m = v;
+    }
+    if (!std::isfinite(m)) return m;
+    double acc = 0.0;
+    for (double v : vals) {
+        if (std::isfinite(v)) acc += std::exp(v - m);
+    }
+    return m + std::log(acc);
+}
+
+// Compute log(Σ_i z_i Z_i) directly from a pre-captured site snapshot.
+double log_bound_sum_from_entries(
+    const std::vector<std::pair<std::string, double>>& entries)
+{
+    if (entries.empty()) return kNegInf;
+    std::vector<double> vals;
+    vals.reserve(entries.size());
+    for (const auto& [_, lzz] : entries) vals.push_back(lzz);
+    return log_sum_exp_vec(vals);
+}
+
+struct CoupledMarginals {
+    double log_xi_total = 0.0;
+    std::vector<double> log_occ_prob; // ln(p_occupied(s)) for each site s
+    std::vector<double> log_B;        // ln(Σ_i z_i Z_i) from the same snapshot
+    std::vector<std::vector<std::pair<std::string, double>>> site_entries;
+};
+
+CoupledMarginals solve_exact_multisite(
+    const std::vector<std::unique_ptr<GrandPartitionFunction>>& sites,
+    const std::vector<std::vector<double>>& coupling)
+{
+    const int n = static_cast<int>(sites.size());
+    CoupledMarginals out;
+    out.log_occ_prob.assign(static_cast<std::size_t>(n), kNegInf);
+    out.log_B.assign(static_cast<std::size_t>(n), kNegInf);
+    out.site_entries.resize(static_cast<std::size_t>(n));
+    if (n == 0) return out;
+
+    for (int s = 0; s < n; ++s) {
+        const auto idx = static_cast<std::size_t>(s);
+        out.site_entries[idx] = sites[idx]->all_log_zZ();
+        out.log_B[idx] = log_bound_sum_from_entries(out.site_entries[idx]);
+    }
+    const auto& log_B = out.log_B;
+
+    // Partition sites into connected components of non-unit coupling (|ω - 1| > 1e-12).
+    // Independent components factorize exactly in O(1); coupled components of size k <= 16
+    // are enumerated exactly over all 2^k occupancy states in log space.
+    std::vector<bool> visited(static_cast<std::size_t>(n), false);
+    double total_log_xi = 0.0;
+
+    for (int start = 0; start < n; ++start) {
+        if (visited[static_cast<std::size_t>(start)]) continue;
+
+        std::vector<int> comp;
+        std::vector<int> stack = {start};
+        visited[static_cast<std::size_t>(start)] = true;
+        while (!stack.empty()) {
+            int u = stack.back();
+            stack.pop_back();
+            comp.push_back(u);
+            for (int v = 0; v < n; ++v) {
+                if (u == v || visited[static_cast<std::size_t>(v)]) continue;
+                if (std::abs(coupling[static_cast<std::size_t>(u)][static_cast<std::size_t>(v)] - 1.0) > 1e-12) {
+                    visited[static_cast<std::size_t>(v)] = true;
+                    stack.push_back(v);
+                }
+            }
+        }
+
+        if (comp.size() == 1) {
+            const int s = comp[0];
+            const double lb = log_B[static_cast<std::size_t>(s)];
+            const double lxi = std::isfinite(lb) ? log_sum_exp_vec({0.0, lb}) : 0.0;
+            total_log_xi += lxi;
+            if (std::isfinite(lb)) {
+                out.log_occ_prob[static_cast<std::size_t>(s)] = lb - lxi;
+            }
+            continue;
+        }
+
+        const int k = static_cast<int>(comp.size());
+        if (k > kMaxExactCoupledComponentSites) {
+            throw std::runtime_error(
+                "MultiSiteGPF: coupled site component size exceeds exact enumeration limit (" +
+                std::to_string(kMaxExactCoupledComponentSites) + ")");
+        }
+
+        const std::size_t n_masks = static_cast<std::size_t>(1u) << k;
+        std::vector<double> mask_log_w;
+        mask_log_w.reserve(n_masks);
+        std::vector<std::vector<double>> occ_terms(static_cast<std::size_t>(k));
+
+        for (std::size_t mask = 0; mask < n_masks; ++mask) {
+            double lw = 0.0;
+            bool possible = true;
+            for (int i = 0; i < k; ++i) {
+                if (!(mask & (static_cast<std::size_t>(1u) << i))) continue;
+                const double lb = log_B[static_cast<std::size_t>(comp[static_cast<std::size_t>(i)])];
+                if (!std::isfinite(lb)) {
+                    possible = false;
+                    break;
+                }
+                lw += lb;
+                for (int j = i + 1; j < k; ++j) {
+                    if (!(mask & (static_cast<std::size_t>(1u) << j))) continue;
+                    const double omega = coupling[static_cast<std::size_t>(comp[static_cast<std::size_t>(i)])]
+                                                 [static_cast<std::size_t>(comp[static_cast<std::size_t>(j)])];
+                    lw += std::log(omega);
+                }
+            }
+            if (!possible) continue;
+            mask_log_w.push_back(lw);
+            for (int i = 0; i < k; ++i) {
+                if (mask & (static_cast<std::size_t>(1u) << i)) {
+                    occ_terms[static_cast<std::size_t>(i)].push_back(lw);
+                }
+            }
+        }
+
+        const double comp_log_xi = log_sum_exp_vec(mask_log_w);
+        total_log_xi += comp_log_xi;
+        for (int i = 0; i < k; ++i) {
+            const auto& terms = occ_terms[static_cast<std::size_t>(i)];
+            if (!terms.empty()) {
+                out.log_occ_prob[static_cast<std::size_t>(comp[static_cast<std::size_t>(i)])] =
+                    log_sum_exp_vec(terms) - comp_log_xi;
+            }
+        }
+    }
+
+    out.log_xi_total = total_log_xi;
+    return out;
+}
+
+} // anonymous namespace
+
 // ── Thermodynamic queries ──────────────────────────────────────────────
 
 double MultiSiteGPF::log_Xi() const
 {
     if (sites_.empty()) return 0.0;
-
-    // For independent sites: Ξ_total = Π_s Ξ_s  →  ln Ξ = Σ_s ln Ξ_s
-    double log_xi_sum = 0.0;
-    for (const auto& s : sites_) {
-        log_xi_sum += s->log_Xi();
-    }
-
-    // Check if any coupling deviates from 1.0
-    bool has_coupling = false;
+    std::vector<std::vector<double>> coupling_copy;
     {
         std::lock_guard<std::mutex> lock(coupling_mtx_);
-        int n = static_cast<int>(coupling_.size());
-        for (int a = 0; a < n && !has_coupling; ++a) {
-            for (int b = a + 1; b < n; ++b) {
-                if (std::abs(coupling_[a][b] - 1.0) > 1e-12) {
-                    has_coupling = true;
-                    break;
-                }
-            }
-        }
+        coupling_copy = coupling_;
     }
-
-    if (!has_coupling) return log_xi_sum;
-
-    // With cooperativity:
-    // Ξ_total = Π_s Ξ_s + Σ_{pairs} (ω_ab - 1) · (Ξ_a - 1)(Ξ_b - 1) + ...
-    // First-order pairwise approximation:
-    //   ΔΞ = Σ_{a<b} (ω_ab - 1) · Π_{s≠a,b} Ξ_s · (Ξ_a - 1)(Ξ_b - 1)
-    //
-    // In log space: compute each pair's contribution and add via log_sum_exp
-
-    int n = static_cast<int>(sites_.size());
-    std::vector<double> log_xi_per_site(n);
-    for (int s = 0; s < n; ++s) {
-        log_xi_per_site[s] = sites_[s]->log_Xi();
-    }
-
-    // Collect all terms in log space for log_sum_exp
-    // Term 0: the independent product (base term)
-    std::vector<double> log_terms = {log_xi_sum};  // Π_s Ξ_s
-
-    {
-        std::lock_guard<std::mutex> lock(coupling_mtx_);
-        for (int a = 0; a < n; ++a) {
-            for (int b = a + 1; b < n; ++b) {
-                double omega = coupling_[a][b];
-                if (std::abs(omega - 1.0) < 1e-12) continue;
-
-                // Coupling contribution:
-                // (ω_ab - 1) · Π_{s≠a,b} Ξ_s · (Ξ_a - 1)(Ξ_b - 1)
-                // In log: ln|ω - 1| + Σ_{s≠a,b} ln Ξ_s + ln|Ξ_a - 1| + ln|Ξ_b - 1|
-
-                double log_product_other = 0.0;
-                for (int s = 0; s < n; ++s) {
-                    if (s == a || s == b) continue;
-                    log_product_other += log_xi_per_site[s];
-                }
-
-                // Ξ_a - 1 = Σ_i z_i·Z_i (all ligands at site a, no empty term)
-                double xi_a = std::exp(log_xi_per_site[a]);
-                double xi_b = std::exp(log_xi_per_site[b]);
-
-                if (xi_a <= 1.0 || xi_b <= 1.0) continue;  // no ligands at one site
-
-                double log_xi_a_minus_1 = std::log(xi_a - 1.0);
-                double log_xi_b_minus_1 = std::log(xi_b - 1.0);
-
-                double log_coupling = std::log(std::abs(omega - 1.0));
-                double log_term = log_coupling + log_product_other
-                                + log_xi_a_minus_1 + log_xi_b_minus_1;
-
-                // Only add positive contributions to first-order approx
-                if (omega > 1.0) {
-                    log_terms.push_back(log_term);
-                }
-            }
-        }
-    }
-
-    // log_sum_exp over all terms
-    double max_val = *std::max_element(log_terms.begin(), log_terms.end());
-    double sum = 0.0;
-    for (double lt : log_terms) {
-        sum += std::exp(lt - max_val);
-    }
-    return max_val + std::log(sum);
+    return solve_exact_multisite(sites_, coupling_copy).log_xi_total;
 }
 
 double MultiSiteGPF::empty_probability() const
@@ -203,50 +273,52 @@ double MultiSiteGPF::binding_probability(int site_idx,
                                           const std::string& ligand_name) const
 {
     validate_site_idx(site_idx);
-    // Marginal probability: p(ligand at site s)
-    // For independent sites: just the single-site probability
-    // For coupled sites: first-order approximation using site occupancy
-    double p_site = sites_[site_idx]->binding_probability(ligand_name);
 
-    // Check for coupling adjustments
-    int n = num_sites();
-    bool has_coupling = false;
+    std::vector<std::vector<double>> coupling_copy;
     {
         std::lock_guard<std::mutex> lock(coupling_mtx_);
-        for (int b = 0; b < n; ++b) {
-            if (b == site_idx) continue;
-            if (std::abs(coupling_[site_idx][b] - 1.0) > 1e-12) {
-                has_coupling = true;
-                break;
-            }
-        }
+        coupling_copy = coupling_;
     }
 
-    if (!has_coupling) return p_site;
+    // Use a single consistent site-weight snapshot for both Ξ/occupancy and
+    // the conditional ligand probability p(ligand i | site s occupied).
+    const CoupledMarginals solved = solve_exact_multisite(sites_, coupling_copy);
+    const auto s_idx = static_cast<std::size_t>(site_idx);
 
-    // Coupled approximation:
-    // p(i,s) ≈ p_independent(i,s) · [1 + Σ_{s'≠s} (ω_{ss'} - 1) · occupancy(s')]
-    double occupancy_factor = 1.0;
-    {
-        std::lock_guard<std::mutex> lock(coupling_mtx_);
-        for (int b = 0; b < n; ++b) {
-            if (b == site_idx) continue;
-            double omega = coupling_[site_idx][b];
-            if (std::abs(omega - 1.0) > 1e-12) {
-                double occ_b = sites_[b]->empty_probability();
-                double p_bound_b = 1.0 - occ_b;  // total occupancy at site b
-                occupancy_factor += (omega - 1.0) * p_bound_b;
-            }
+    bool found = false;
+    double log_zZ_target = kNegInf;
+    for (const auto& [name, lzz] : solved.site_entries[s_idx]) {
+        if (name == ligand_name) {
+            log_zZ_target = lzz;
+            found = true;
+            break;
         }
     }
+    if (!found) {
+        throw std::invalid_argument("Ligand '" + ligand_name + "' not registered");
+    }
 
-    return std::min(1.0, p_site * occupancy_factor);
+    const double log_occ = solved.log_occ_prob[s_idx];
+    const double log_B   = solved.log_B[s_idx];
+    if (!std::isfinite(log_occ) || !std::isfinite(log_B) || !std::isfinite(log_zZ_target)) {
+        return 0.0;
+    }
+
+    return std::clamp(std::exp(log_occ + (log_zZ_target - log_B)), 0.0, 1.0);
 }
 
 double MultiSiteGPF::site_occupancy(int site_idx) const
 {
     validate_site_idx(site_idx);
-    return 1.0 - sites_[site_idx]->empty_probability();
+    std::vector<std::vector<double>> coupling_copy;
+    {
+        std::lock_guard<std::mutex> lock(coupling_mtx_);
+        coupling_copy = coupling_;
+    }
+    const double log_occ =
+        solve_exact_multisite(sites_, coupling_copy).log_occ_prob[static_cast<std::size_t>(site_idx)];
+    if (!std::isfinite(log_occ)) return 0.0;
+    return std::clamp(std::exp(log_occ), 0.0, 1.0);
 }
 
 double MultiSiteGPF::selectivity(int site_idx,
@@ -272,8 +344,10 @@ MultiSiteGPF::cross_site_analysis() const
 
     std::vector<CrossSiteSelectivity> results;
     for (const auto& [ligand_name, site_list] : ligand_sites) {
+        if (site_list.empty()) continue;
         CrossSiteSelectivity css;
         css.ligand_name = ligand_name;
+        css.best_site_idx = -1;
         css.site_probabilities.resize(num_sites(), 0.0);
 
         double best_prob = -1.0;
@@ -286,19 +360,16 @@ MultiSiteGPF::cross_site_analysis() const
             }
         }
 
-        // Compute selectivity vs next-best site
-        css.best_site_selectivity = 0.0;
+        // Compute selectivity vs next-best site (not worst site).
+        double second_best_prob = 0.0;
         for (int s : site_list) {
             if (s == css.best_site_idx) continue;
-            [[maybe_unused]] double sel = selectivity(css.best_site_idx, ligand_name,
-                                     ligand_name);            // selectivity of same ligand at different sites = Z_best / Z_other
-            // Cross-site selectivity: ratio of binding probabilities
-            if (css.site_probabilities[s] > 0.0) {
-                double ratio = best_prob / css.site_probabilities[s];
-                if (ratio > css.best_site_selectivity)
-                    css.best_site_selectivity = ratio;
+            if (css.site_probabilities[s] > second_best_prob) {
+                second_best_prob = css.site_probabilities[s];
             }
         }
+        css.best_site_selectivity =
+            (second_best_prob > 0.0) ? (best_prob / second_best_prob) : 0.0;
 
         results.push_back(std::move(css));
     }

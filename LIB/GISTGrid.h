@@ -38,6 +38,7 @@ public:
         std::string line;
         bool header_done = false;
         int expected_count = 0;
+        int delta_row = 0;
 
         while (std::getline(ifs, line)) {
             if (line.empty() || line[0] == '#') continue;
@@ -62,7 +63,6 @@ public:
 
             // Parse delta vectors: "delta DX DY DZ" (3 lines)
             if (line.find("delta") == 0) {
-                static int delta_row = 0;
                 std::istringstream ss(line);
                 std::string tok;
                 ss >> tok >> delta_[delta_row][0] >> delta_[delta_row][1] >> delta_[delta_row][2];

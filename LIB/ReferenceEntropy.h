@@ -15,8 +15,8 @@
 // Methods:
 //   - Receptor ensemble: Shannon entropy over multi-model RMSD distribution
 //   - Ligand reference: Shannon entropy over rotatable bond torsion space
-//   - Cratic correction: -T·R·ln(1/1660) ≈ +4.3 kcal/mol at 300K
-//     (standard state 1M → 1/1660 M at MW~300 Da)
+//   - Cratic correction: -T·R·ln(1/1660) ≈ +4.4 kcal/mol at 300K
+//     (standard state 1 M → molecular volume V° = 1/N_A ≈ 1660.5 Å³, MW-independent)
 //
 // References:
 //   - Gilson & Zhou (2007) Annu. Rev. Biophys. Biomol. Struct. 36:21-42

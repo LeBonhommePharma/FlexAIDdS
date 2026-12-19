@@ -412,7 +412,6 @@ cfstr ic2cf(FA_Global* FA,VC_Global* VC,atom* atoms,resid* residue,
 	//float threshold=10.0;
 	//int nflxchk=-1;
 	int normalmode=-1;
-	int deelig_list[100];
 	
 	//int rigid_clash=0;
 	//float rand=0.0;
@@ -648,7 +647,16 @@ cfstr ic2cf(FA_Global* FA,VC_Global* VC,atom* atoms,resid* residue,
 		}else{
 			
 			//int fatm = res->fatm[0];
-			if(FA->deelig_flex){
+			// Worker threads shallow-copy FA and share FA->deelig_root_node.
+			// Guard std::map trie mutation with !omp_in_parallel() (matching
+			// FA->useflexdee below) and size deelig_list dynamically to avoid
+			// both OpenMP data races and fixed-array stack overflows.
+#ifdef _OPENMP
+			if(FA->deelig_flex && FA->deelig_root_node != nullptr && res->fdih > 0 && !omp_in_parallel()){
+#else
+			if(FA->deelig_flex && FA->deelig_root_node != nullptr && res->fdih > 0){
+#endif
+				std::vector<int> deelig_list(static_cast<std::size_t>(res->fdih) + 1, -1000);
 				std::vector< std::pair<int,int> >::iterator it;
 				for(it=intraclashes.begin(); it!=intraclashes.end(); ++it)
 				{
@@ -660,22 +668,12 @@ cfstr ic2cf(FA_Global* FA,VC_Global* VC,atom* atoms,resid* residue,
 					int fbindex = 0;
 					int* fblist = res->shortflex[it->first][it->second];
 					
-					//printf("between[%d][%d]\n", atoms[it->first+fatm].number, atoms[it->second+fatm].number);
-					//cout << fblist[fbindex] << endl;
-					/*
-					printf("fblist = [");
-					while(fblist[fbindex] != -1){
-						printf("%d,", fblist[fbindex]);
-						fbindex++;
-					}
-					printf("]\n");
-					*/
-					
 					fbindex = 0;
 					while(fblist[fbindex] != -1){
-						if(atoms[res->bond[fblist[fbindex]]].par != NULL){
-							deelig_list[fblist[fbindex]] =
-								(int)(atoms[res->bond[fblist[fbindex]]].dih + 0.5);
+						const int fb = fblist[fbindex];
+						if(fb >= 1 && fb <= res->fdih && atoms[res->bond[fb]].par != NULL){
+							deelig_list[fb] =
+								(int)(atoms[res->bond[fb]].dih + 0.5);
 						}
 						fbindex++;
 					}

@@ -8,6 +8,9 @@
 
 #include <gtest/gtest.h>
 #include "../LIB/ThermodynamicEngine.h"
+#include "../LIB/ThermoWhiteboard.h"
+#include <cmath>
+#include <limits>
 
 using thermo_gate::is_impossible;
 using thermo_gate::apply_gate;
@@ -79,4 +82,22 @@ TEST(ThermoGate, SentinelDominatesRealisticScores) {
         EXPECT_GT(apply_gate(dG, 5.0f, -0.01f, &flagged), dG);
         EXPECT_TRUE(flagged);
     }
+}
+
+// ── ThermoWhiteboard regressions (Wave 0) ───────────────────────────────────
+
+TEST(ThermoWhiteboard, EntropyDrivenRequiresTdSGreaterThanDH) {
+    // ΔH = +100, T·ΔS = +1 ⇒ ΔG = +99 > 0 must NOT be classified entropy_driven
+    EXPECT_EQ(thermo_whiteboard::classify_binding_regime(100.0f, 1.0f, 1.0f), "no_binding");
+    // ΔH = +5, T·ΔS = +10 ⇒ ΔG = -5 < 0 IS genuinely entropy_driven
+    EXPECT_EQ(thermo_whiteboard::classify_binding_regime(5.0f, 1.0f, 10.0f), "entropy_driven");
+}
+
+TEST(ThermoWhiteboard, BoltzmannProbabilitiesIgnoresLeadingNaN) {
+    const float nan_v = std::numeric_limits<float>::quiet_NaN();
+    auto P = thermo_whiteboard::boltzmann_probabilities({nan_v, -10.0f, -10.0f}, 2.0f);
+    ASSERT_EQ(P.size(), 3u);
+    EXPECT_FLOAT_EQ(P[0], 0.0f);
+    EXPECT_NEAR(P[1], 0.5f, 1e-6f);
+    EXPECT_NEAR(P[2], 0.5f, 1e-6f);
 }

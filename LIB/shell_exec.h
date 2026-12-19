@@ -125,6 +125,15 @@ run_argv_capture(const std::vector<std::string>& argv,
         if (validate_exec_path(a) != PathReject::Ok) return out;
     }
 #ifndef _WIN32
+    // Build c_argv BEFORE pipe()/fork() so allocation exceptions cannot leak pipe FDs
+    // and the child executes only async-signal-safe calls after fork().
+    std::vector<char*> c_argv;
+    c_argv.reserve(argv.size() + 1);
+    for (const auto& s : argv) {
+        c_argv.push_back(const_cast<char*>(s.c_str()));
+    }
+    c_argv.push_back(nullptr);
+
     int pipefd[2];
     if (::pipe(pipefd) != 0) return out;
 
@@ -152,21 +161,21 @@ run_argv_capture(const std::vector<std::string>& argv,
             ::close(devnull_in);
         }
 
-        std::vector<char*> c_argv;
-        c_argv.reserve(argv.size() + 1);
-        for (const auto& s : argv) {
-            c_argv.push_back(const_cast<char*>(s.c_str()));
-        }
-        c_argv.push_back(nullptr);
         ::execvp(c_argv[0], c_argv.data());
         ::_exit(127);
     }
 
     ::close(pipefd[1]);
     char buf[4096];
-    ssize_t n;
-    while ((n = ::read(pipefd[0], buf, sizeof(buf))) > 0) {
-        out.stdout_text.append(buf, static_cast<size_t>(n));
+    for (;;) {
+        ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+        if (n > 0) {
+            out.stdout_text.append(buf, static_cast<size_t>(n));
+        } else if (n == 0) {
+            break;
+        } else if (errno != EINTR) {
+            break;
+        }
     }
     ::close(pipefd[0]);
 

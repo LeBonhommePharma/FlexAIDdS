@@ -18,11 +18,17 @@
 #include <span>
 #include <vector>
 #include <functional>
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <cassert>
 #include <cmath>
+#include <deque>
+#include <new>
 
+#include "AtomCopyExtent.h"
+#include "AtomOptResBinding.h"
 #include "flexaid.h"   // cfstr, FA_Global, VC_Global, atom, resid, gene, genlim
 #include "gaboom.h"    // chromosome, eval_chromosome, get_apparent_cf_evalue
 #include "Vcontacts.h" // atomsas, ca_struct, contactlist, ptindex, vertex, plane, edgevector
@@ -86,7 +92,7 @@ struct ThreadWorkspace {
     std::vector<atomsas>     calc;
     std::vector<int>         calclist;
     std::vector<int>         ca_index;
-    std::vector<ca_struct>   ca_rec;
+    std::vector<int>         scorable_list;
     std::vector<int>         seed;
     std::vector<contactlist> contlist;
     std::vector<ptindex>     ptorder;
@@ -94,10 +100,14 @@ struct ThreadWorkspace {
     std::vector<vertex>      poly;
     std::vector<plane>       cont;
     std::vector<edgevector>  vedge;
+    flexaids::AtomOptResBinding optres_binding;
 
     // Construct and wire all buffers for the given FA/VC reference state.
     ThreadWorkspace(const FA_Global* FA, const VC_Global* VC,
                     const atom* ref_atoms, const resid* ref_residue)
+        : optres_binding(
+              std::span<const atom>(ref_atoms + 1, static_cast<std::size_t>(FA->atm_cnt)),
+              std::span<const OptRes>(FA->optres, static_cast<std::size_t>(FA->num_optres)))
     {
         const int natm  = FA->atm_cnt;
         const int natmr = FA->atm_cnt_real;
@@ -105,8 +115,9 @@ struct ThreadWorkspace {
         const int nopt  = FA->num_optres;
         const int nctb  = FA->ntypes * FA->ntypes;
 
-        atoms        .assign(ref_atoms,   ref_atoms   + natm);
-        residue      .assign(ref_residue, ref_residue + nres);
+        // FlexAID atoms[] and residue[] are 1-based: [1..natm] and [1..nres].
+        atoms        .assign(ref_atoms,   ref_atoms   + flexaid_one_based_copy_n(natm));
+        residue      .assign(ref_residue, ref_residue + static_cast<std::size_t>(nres) + 1);
         // CONTACTS_BUFFER_SIZE: stamps + the trailing epoch slot (flexaid.h).
         // Allocated together with `fa` below so the epoch and the stamps it
         // guards share this workspace's lifetime.
@@ -116,7 +127,7 @@ struct ThreadWorkspace {
         calc         .resize(static_cast<std::size_t>(natmr));
         calclist     .resize(static_cast<std::size_t>(natmr));
         ca_index     .assign(static_cast<std::size_t>(natmr), -1);
-        ca_rec       .resize(static_cast<std::size_t>(VC->ca_recsize));
+        scorable_list.assign(static_cast<std::size_t>(natmr), 0);
         seed         .resize(static_cast<std::size_t>(3 * natmr));
         contlist     .resize(10000);
         ptorder      .resize(MAX_PT);
@@ -131,10 +142,19 @@ struct ThreadWorkspace {
         fa.optres        = optres       .data();
 
         vc = *VC;
-        vc.Calc      = calc    .data();
-        vc.Calclist  = calclist.data();
-        vc.ca_index  = ca_index.data();
-        vc.ca_rec    = ca_rec  .data();
+        vc.calc_count    = 0;  // fresh Calc storage, independent of parent index
+        vc.Calc          = calc         .data();
+        vc.Calclist      = calclist     .data();
+        vc.ca_index      = ca_index     .data();
+        vc.scorable_list = scorable_list.data();
+        vc.n_scorable    = 0;
+        vc.scorable_cap  = natmr;
+        vc.fastpath_used = 0;
+        // save_areas() grows ca_rec with realloc: std::vector storage is invalid here.
+        vc.ca_recsize = std::max(VC->ca_recsize, 100);
+        vc.ca_rec     = static_cast<ca_struct*>(
+            std::calloc(static_cast<std::size_t>(vc.ca_recsize), sizeof(ca_struct)));
+        if (!vc.ca_rec) throw std::bad_alloc();
         vc.seed      = seed    .data();
         vc.contlist  = contlist.data();
         vc.ptorder   = ptorder .data();
@@ -142,26 +162,35 @@ struct ThreadWorkspace {
         vc.poly      = poly    .data();
         vc.cont      = cont    .data();
         vc.vedge     = vedge   .data();
+
+        optres_binding.bind(
+            std::span<atom>(atoms.data() + 1, static_cast<std::size_t>(natm)),
+            std::span<OptRes>(optres.data(), static_cast<std::size_t>(nopt)));
     }
+
+    ~ThreadWorkspace() {
+        std::free(vc.ca_rec);
+        vc.ca_rec = nullptr;
+    }
+
+    ThreadWorkspace(const ThreadWorkspace&) = delete;
+    ThreadWorkspace& operator=(const ThreadWorkspace&) = delete;
+    ThreadWorkspace(ThreadWorkspace&&) = delete;
+    ThreadWorkspace& operator=(ThreadWorkspace&&) = delete;
 
     // Reset per-chromosome mutable state without re-allocating.
     void reset(const FA_Global* FA, const atom* ref_atoms, const resid* ref_residue)
     {
+        const int natm = FA->atm_cnt;
+        const int nres = FA->res_cnt;
         const int nopt = FA->num_optres;
-        std::copy(ref_atoms,   ref_atoms   + FA->atm_cnt, atoms  .begin());
-        std::copy(ref_residue, ref_residue + FA->res_cnt, residue.begin());
+        std::copy(ref_atoms,   ref_atoms   + flexaid_one_based_copy_n(natm), atoms  .begin());
+        std::copy(ref_residue, ref_residue + static_cast<std::size_t>(nres) + 1, residue.begin());
+        optres_binding.bind(
+            std::span<atom>(atoms.data() + 1, static_cast<std::size_t>(natm)),
+            std::span<OptRes>(optres.data(), static_cast<std::size_t>(nopt)));
         for (int o = 0; o < nopt; ++o) {
-            optres[o].cf.com         = 0.0;
-            optres[o].cf.wal         = 0.0;
-            optres[o].cf.sas         = 0.0;
-            optres[o].cf.totsas      = 0.0;
-            optres[o].cf.con         = 0.0;
-            optres[o].cf.gist        = 0.0;
-            optres[o].cf.hbond       = 0.0;
-            optres[o].cf.elec        = 0.0;
-            optres[o].cf.metal_coord = 0.0;
-            optres[o].cf.gist_desolv = 0.0;
-            optres[o].cf.rclash      = 0;
+            optres[o].cf = cfstr{};
         }
         vc.numcarec = 0;
     }
@@ -207,9 +236,8 @@ inline BatchResult batch_eval(
         1;
 #endif
 
-    // Build per-thread workspaces (heap-allocated; one per thread).
-    std::vector<ThreadWorkspace> ws;
-    ws.reserve(static_cast<std::size_t>(n_thr));
+    // Build per-thread workspaces (deque keeps addresses stable for non-movable RAII).
+    std::deque<ThreadWorkspace> ws;
     for (int t = 0; t < n_thr; ++t)
         ws.emplace_back(FA, VC, ref_atoms, ref_residue);
 
