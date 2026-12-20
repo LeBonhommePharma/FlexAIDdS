@@ -527,6 +527,26 @@ def test_serial_or_compile_time_deterministic_builds_are_rejected(setup, flags):
     assert "compile flags" in manifest["errors"][0]
 
 
+@pytest.mark.parametrize("linked,openmp", [(True, True), (True, False), (False, True)])
+def test_object_library_requires_engine_link_and_its_own_flags(setup, linked, openmp):
+    build = setup["build"]
+    obj = "LIB/CMakeFiles/flexaid_core.dir/gaboom.cpp.o"
+    (build / "build.ninja").write_text(
+        f"build FlexAIDdS: CXX_LINKER top.cpp.o {obj if linked else ''}\n"
+        f"build test_ga: CXX_LINKER {obj}\n")
+    (build / "compile_commands.json").write_text(json.dumps([
+        {"file": "LIB/gaboom.cpp", "command": f"c++ {'-fopenmp' if openmp else ''} -c LIB/gaboom.cpp -o {obj}"},
+        {"file": "LIB/gaboom.cpp", "command": "c++ -fopenmp -o CMakeFiles/test_ga.dir/gaboom.cpp.o"},
+    ]))
+    if linked and openmp:
+        meta = gate.source_build_metadata(ROOT, build)
+        assert len(meta["openmp_compile_flags"]) == 1
+        assert obj in meta["openmp_compile_flags"][0]
+    else:
+        with pytest.raises(gate.GateError, match="compile flags"):
+            gate.source_build_metadata(ROOT, build)
+
+
 def test_overflowed_json_number_is_not_a_finite_receipt_field(tmp_path):
     path = tmp_path / "overflow.json"
     path.write_text('{"number":1e999}')

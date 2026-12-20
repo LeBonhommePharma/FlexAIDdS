@@ -133,16 +133,30 @@ def source_build_metadata(source: Path, build: Path) -> dict:
     files = [cache_pin, *(pin_file(path) for path in generated)]
     if entries.get("FLEXAIDS_USE_OPENMP", "").upper() not in ("ON", "1", "TRUE", "YES"):
         raise GateError("merge validation requires FLEXAIDS_USE_OPENMP=ON")
+    # Newer builds link gaboom through an OBJECT library shared with tests.
+    # Its flags count only when the actual engine link rule names that object.
+    core_object = "LIB/CMakeFiles/flexaid_core.dir/gaboom.cpp.o"
+    ninja = build / "build.ninja"
+    link = build / "CMakeFiles/FlexAIDdS.dir/link.txt"
+    uses_core = False
+    if ninja.is_file():
+        with ninja.open() as handle:
+            uses_core = any(line.startswith("build FlexAIDdS: ") and
+                            core_object in line.partition(" |")[0].split() for line in handle)
+    elif link.is_file():
+        uses_core = core_object in link.read_text().split()
+        files.append(pin_file(link))
+    object_dir = "LIB/CMakeFiles/flexaid_core.dir" if uses_core else "CMakeFiles/FlexAIDdS.dir"
     compile_flags = []
     commands_path = build / "compile_commands.json"
     if commands_path.is_file():
         commands = json.loads(commands_path.read_text())
         for entry in commands:
             command = entry.get("command", "") or " ".join(entry.get("arguments", []))
-            if Path(entry.get("file", "")).name == "gaboom.cpp" and "CMakeFiles/FlexAIDdS.dir/" in command:
+            if Path(entry.get("file", "")).name == "gaboom.cpp" and object_dir + "/" in command:
                 compile_flags.append(command)
-    if not compile_flags:
-        flags_path = build / "CMakeFiles/FlexAIDdS.dir/flags.make"
+    else:
+        flags_path = build / object_dir / "flags.make"
         if flags_path.is_file():
             compile_flags.append(flags_path.read_text())
             files.append(pin_file(flags_path))
