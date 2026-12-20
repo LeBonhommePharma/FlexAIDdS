@@ -225,6 +225,8 @@ def join_symmcorr(rows: list[dict[str, str]], sidecar: dict) -> dict[str, Any]:
     index: dict[tuple[str, str], dict[str, str]] = {}
     targets = set()
     for rec in sidecar.values():
+        if str(rec.get("status", "ok")).strip() != "ok":
+            continue
         pid = _pdb_id(rec)
         targets.add(pid)
         key = (pid, _hash(rec, "pose_sha256"))
@@ -235,6 +237,10 @@ def join_symmcorr(rows: list[dict[str, str]], sidecar: dict) -> dict[str, Any]:
     refused = []
     unset = []
     for row in rows:
+        # A result CSV or a previous call may already contain either alias.
+        # Only this join can supply the value for the selected pose.
+        for column in SYMMCORR_COLS:
+            row.pop(column, None)
         pid, sha = _pdb_id(row), _hash(row, "pose_sha256")
         if pid not in targets:
             unset.append(pid)
@@ -277,7 +283,16 @@ def enforce_claim_symmcorr(selected_rows: list[dict[str, str]], provenance: dict
     out = dict(provenance)
     out["note"] = CLAIM_SYMMCORR_CONTRACT
     out["required"] = not diagnostic_only
-    out["unset_targets"] = sorted(set(rows_missing_labelled_symmcorr(selected_rows)))
+    missing = set(rows_missing_labelled_symmcorr(selected_rows))
+    missing.update(out.get("unset_targets", []))
+    refused = out.get("refused_sha_mismatch", [])
+    if refused:
+        raise ValueError("symmcorr pose_sha256 missing, invalid, or mismatched for: "
+                         + ", ".join(refused))
+    if sidecar_path is not None and out.get("joined") != len(selected_rows) and not missing:
+        # A count alone cannot establish which observation lacks a witness.
+        missing.update(_pdb_id(row) for row in selected_rows)
+    out["unset_targets"] = sorted(missing)
     if diagnostic_only:
         if sidecar_path is None:
             out["status"] = "serial_fallback_diagnostic"
@@ -506,10 +521,23 @@ def _observation_groups(rows: list[dict[str, str]], expected_seeds: list[str] | 
 def aggregate_rows(rows: Iterable[dict[str, str]], matrix_pin: str, matrix_pin_source: str,
                    campaign_dir: str | None = None, fixed_denominator: bool = True,
                    *, manifest_path: Path | None = None, expected_seeds: list[str] | None = None,
-                   arm: str | None = None, require_symmcorr_sidecar: bool = False) -> dict[str, Any]:
-    all_rows = list(rows)
+                   arm: str | None = None, require_symmcorr_sidecar: bool = False,
+                   symmcorr_path: Path | None = None) -> dict[str, Any]:
+    all_rows = [dict(row) for row in rows]
     matrix_pin = _normalize_matrix_pin(matrix_pin)
     selected, groups, aggregation = _observation_groups(all_rows, expected_seeds, arm)
+    # Select the arm before matching poses. Preserve the caller's original
+    # rows, including inline diagnostic columns, across repeated analyses.
+    provenance = empty_symmcorr_provenance(required=require_symmcorr_sidecar)
+    if symmcorr_path is not None or require_symmcorr_sidecar:
+        sidecar = load_symmcorr_sidecar(symmcorr_path) if symmcorr_path is not None else {}
+        provenance.update(join_symmcorr(selected, sidecar))
+    if symmcorr_path is not None:
+        provenance["sidecar"] = str(symmcorr_path)
+    if symmcorr_path is not None or not require_symmcorr_sidecar:
+        provenance = enforce_claim_symmcorr(
+            selected, provenance, diagnostic_only=not require_symmcorr_sidecar,
+            sidecar_path=symmcorr_path)
     if fixed_denominator:
         codes, digest = load_target_manifest(manifest_path)
         denominator_source = f"frozen_manifest(N={len(codes)},sha={digest})"
@@ -601,7 +629,7 @@ def aggregate_rows(rows: Iterable[dict[str, str]], matrix_pin: str, matrix_pin_s
               "strict_metric_inheritance": {"note": "STRICT recomputes the producer's serial gate; symmetry sidecars affect diagnostics only.",
                                             "s1_metric": metric_used, "strict_metric": "serial (recomputed)",
                                             "claim_requires_symmcorr_sidecar": require_symmcorr_sidecar},
-              "legacy_diagnostic_mode": not fixed_denominator}
+              "legacy_diagnostic_mode": not fixed_denominator, "symmcorr": provenance}
     report["headline"] = {"metric": "STRICT", "n": metrics["STRICT"]["n"], "N": denominator,
                           "rate": metrics["STRICT"]["rate"], "label": definitions["STRICT"]}
     return report
@@ -683,29 +711,16 @@ def main(argv: list[str] | None = None) -> int:
             rows, campaign = load_campaign_rows(source), source
         else:
             raise ValueError(f"not a CSV or campaign directory: {source}")
-        provenance = empty_symmcorr_provenance(required=not args.diagnostic_only)
-        # Filter explicitly chosen arms before joining; an unrelated arm is not a pose mismatch.
-        if args.arm is not None:
-            side_rows = [r for r in rows if str(r.get("arm", "")).strip() == args.arm]
-        else:
-            side_rows = rows
-        if args.symmcorr is not None:
-            provenance = join_symmcorr(side_rows, load_symmcorr_sidecar(args.symmcorr))
-            provenance["sidecar"] = str(args.symmcorr)
-            provenance["note"] = CLAIM_SYMMCORR_CONTRACT
-            provenance["required"] = not args.diagnostic_only
-            if provenance["refused_sha_mismatch"]:
-                raise ValueError("symmcorr pose_sha256 missing, invalid, or mismatched for: " + ", ".join(provenance["refused_sha_mismatch"]))
         pin, pin_source = load_matrix_pin(campaign, args.matrix_md5)
         report = aggregate_rows(rows, pin, pin_source, str(campaign.resolve()),
                                 fixed_denominator=not args.legacy_observed_denominator,
                                 manifest_path=args.manifest,
                                 expected_seeds=args.expected_seeds.split(",") if args.expected_seeds is not None else None,
                                 arm=args.arm,
-                                require_symmcorr_sidecar=not args.diagnostic_only)
-        report["symmcorr"] = enforce_claim_symmcorr(
-            side_rows, provenance, diagnostic_only=args.diagnostic_only, sidecar_path=args.symmcorr,
-        )
+                                require_symmcorr_sidecar=not args.diagnostic_only,
+                                symmcorr_path=args.symmcorr)
+        if args.symmcorr is None and not args.diagnostic_only:
+            enforce_claim_symmcorr(rows, report["symmcorr"], diagnostic_only=False, sidecar_path=None)
         report, error = apply_headline(report, args.headline, args.diagnostic_only)
         if error:
             return error

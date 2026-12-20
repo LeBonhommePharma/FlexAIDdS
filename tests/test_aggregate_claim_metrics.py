@@ -411,6 +411,47 @@ def test_sidecar_duplicate_identity_rejected(agg, tmp_path):
         agg.load_symmcorr_sidecar(_write(tmp_path / "side.csv", [row, row]))
 
 
+@pytest.mark.parametrize("column", ["rmsd_symmcorr", "rmsd_spyrmsd"])
+@pytest.mark.parametrize("side_status", ["failed", "other_target"])
+def test_inline_measurement_cannot_cover_missing_join(tmp_path, column, side_status):
+    row = _row(**{column: "0.5"})
+    side = _sidecar_rows([row])[0]
+    if side_status == "failed":
+        side["status"] = "failed"
+    else:
+        side["pdb_id"] = "1GM8"
+    result, report = _cli(_write(tmp_path / "result.csv", [row]),
+                          sidecar=_write(tmp_path / "side.csv", [side]))
+    assert result.returncode == 2
+    assert "UNSET" in result.stderr and "1G9V" in result.stderr
+    assert report is None
+
+
+def test_sidecar_is_authoritative_and_join_is_not_reusable(agg, tmp_path):
+    row = _row(rmsd_symmcorr="0.5", rmsd_spyrmsd="0.5")
+    result, report = _cli_claim(tmp_path, [row], rmsd="3.1")
+    assert result.returncode == 0
+    assert report["metrics"]["S1"]["n"] == 0
+    assert report["metrics"]["STRICT"]["n"] == 1
+    assert report["symmcorr"]["joined"] == 1
+    # Repeating a join on the same row with no matching record must clear both aliases.
+    agg.join_symmcorr([row], {"1G9V": _sidecar_rows([row])[0]})
+    missing = agg.join_symmcorr([row], {})
+    assert missing["unset_targets"] == ["1G9V"]
+    assert not set(row).intersection(agg.SYMMCORR_COLS)
+
+
+def test_claim_library_requires_verified_observations(agg, tmp_path):
+    row = _row(rmsd_symmcorr="0.1")
+    report = _aggregate(agg, [row], require_symmcorr_sidecar=True)
+    assert report["metrics"]["S1"]["rate"] is None
+    assert report["metrics"]["S2"]["n"] == 0
+    assert report["metrics"]["STRICT"]["n"] == 1
+    with pytest.raises(ValueError, match="UNSET"):
+        agg.enforce_claim_symmcorr([row], {"joined": 0, "unset_targets": ["1G9V"]},
+                                   diagnostic_only=False, sidecar_path=tmp_path / "side.csv")
+
+
 def test_s3_primary_requires_diagnostic_flag(tmp_path):
     source = _write(tmp_path / "result.csv", [_row()])
     result, _ = _cli(source, "--headline", "s3")
