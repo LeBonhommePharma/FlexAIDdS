@@ -88,9 +88,19 @@ structural_states:
   - non-apo
 
 roster_csv: benchmarks/astex_nonnative_v2/astex_nonnative_v2.csv
-roster_csv_sha256: 2c085a6d8ef76e9a4b20fc3446b99693c442fc8f0a2d3e708660297f2b2fab94
+roster_csv_sha256: 25f2fc069c146e2b4c9c877b3bc1388cd582dfb30388673d2db14b4167461b61
 rejected_csv: benchmarks/astex_nonnative_v2/astex_nonnative_v2_rejected.csv
-rejected_csv_sha256: 2cc0781a8694c72bd215624848d7638497ad5fa2b1f31ae24be2da72956b94f9
+rejected_csv_sha256: d2bceecdb2e2b93c09af864547e05bccba6cdf12c4a986dfbb92553839cc509c
+
+# sha256 fields above describe the checked-in bytes. These older hashes
+# document the original serialization only and are never accepted at runtime.
+serialization_history:
+  original_commit: ba31bac97764169dd02cc0a461f5b9b8a367f975
+  citation_fix_commit: a16d7598907fbca28c92883370fb0bd06f0344bc
+  transition: "Separated RULE and RULEPAGE in pair_provenance and changed CRLF to LF."
+  legacy_roster_csv_sha256: 2c085a6d8ef76e9a4b20fc3446b99693c442fc8f0a2d3e708660297f2b2fab94
+  legacy_rejected_csv_sha256: 2cc0781a8694c72bd215624848d7638497ad5fa2b1f31ae24be2da72956b94f9
+
 zenodo_doi: ""
 download_url: "https://files.rcsb.org/download/"
 

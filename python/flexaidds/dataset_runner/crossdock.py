@@ -22,29 +22,29 @@ V2_SLUG = "astex_nonnative_v2"
 class PairRoster:
     path: Path
     sha256: str
-    rejected_path: Optional[Path]
+    rejected_path: Path
     rejected_sha256: str
     expected_pairs: Optional[int]
     expected_states: dict[str, int]
 
     @classmethod
     def from_manifest(cls, raw: dict, manifest: Path) -> "PairRoster":
-        def resolve(key: str) -> Optional[Path]:
+        def resolve(key: str) -> Path:
             if not raw.get(key):
-                return None
+                raise ProtocolError(f"{V2_SLUG} requires a pinned {key}")
             relative = Path(raw[key])
-            # Shipped YAML paths are repo-relative. An external manifest may
-            # instead keep its own CSV beside it.
+            # Both shipped YAML files use repository-relative paths. Keep
+            # external files relative to their own manifest, never the cwd.
             base = manifest.resolve().parent
-            if relative.parts[:1] == ("benchmarks",) and base.parent.name == "benchmarks":
-                base = base.parent.parent
+            if relative.parts[:1] == ("benchmarks",):
+                if base.parts[-2:] == ("benchmarks", "datasets"):
+                    base = base.parents[1]
+                elif base.parts[-4:] == ("python", "flexaidds", "dataset_runner", "datasets"):
+                    base = base.parents[3]
             return (base / relative).resolve()
 
-        path = resolve("roster_csv")
-        if path is None:
-            raise ProtocolError(f"{V2_SLUG} requires a pinned roster_csv")
         verification = raw.get("verification") or {}
-        return cls(path, str(raw.get("roster_csv_sha256", "")), resolve("rejected_csv"),
+        return cls(resolve("roster_csv"), str(raw.get("roster_csv_sha256", "")), resolve("rejected_csv"),
                    str(raw.get("rejected_csv_sha256", "")), verification.get("pairs_accepted"),
                    verification.get("receptor_state_counts") or {})
 
@@ -66,10 +66,7 @@ class PairRoster:
     ) -> list[tuple[str, str]]:
         # Hash and parse the exact same bytes, including original line endings.
         data = self._verified_bytes(self.path, self.sha256)
-        if self.rejected_path:
-            self._verified_bytes(self.rejected_path, self.rejected_sha256)
-        elif self.rejected_sha256:
-            raise ProtocolError(f"{V2_SLUG} missing rejected_csv")
+        self._verified_bytes(self.rejected_path, self.rejected_sha256)
         reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig"), newline=""))
         columns = reader.fieldnames or []
         required = {"ligand_pdb", "target_pdb", "receptor_state"}

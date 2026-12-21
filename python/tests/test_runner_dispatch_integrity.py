@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Queue
 
 import pytest
+import yaml
 
 from flexaidds.dataset_runner.cli import main
 from flexaidds.dataset_runner.crossdock import V2_SLUG
@@ -16,21 +17,32 @@ from flexaidds.dataset_runner.engine_protocol import ProtocolError
 from flexaidds.dataset_runner.runner import DatasetConfig, DatasetRunner, EntryTaskManager
 
 
-def _v2():
-    path = Path(__file__).resolve().parents[2] / "benchmarks/datasets/astex_nonnative_v2.yaml"
-    return DatasetConfig.from_yaml(path)
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = ROOT / "benchmarks/datasets/astex_nonnative_v2.yaml"
+MIRROR = ROOT / "python/flexaidds/dataset_runner/datasets/astex_nonnative_v2.yaml"
 
 
-def _fixture_roster(config):
-    """Exercise the parser on actual CSV bytes without modifying either pin on disk."""
-    roster = config.pair_roster
-    return replace(roster, sha256=hashlib.sha256(roster.path.read_bytes()).hexdigest(),
-                   rejected_sha256=hashlib.sha256(roster.rejected_path.read_bytes()).hexdigest())
+def test_v2_serialization_history_matches_both_original_files():
+    assert MANIFEST.read_bytes() == MIRROR.read_bytes()
+    metadata = yaml.safe_load(MANIFEST.read_bytes())
+    history = metadata["serialization_history"]
+    assert history["original_commit"] == "ba31bac97764169dd02cc0a461f5b9b8a367f975"
+    assert history["citation_fix_commit"] == "a16d7598907fbca28c92883370fb0bd06f0344bc"
+    # Neither Git history nor an online DOI resolver is required in CI.
+    rule = b"|RULE:" + metadata["primary_source"]["doi"].encode("ascii")
+    current = rule + b"|RULEPAGE:K|"
+    original = rule + b"-pK|"
+    for field, count in (("roster_csv", 1982), ("rejected_csv", 187)):
+        data = (ROOT / metadata[field]).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == metadata[f"{field}_sha256"]
+        assert b"\r" not in data and data.count(current) == count
+        legacy = data.replace(current, original).replace(b"\n", b"\r\n")
+        assert hashlib.sha256(legacy).hexdigest() == history[f"legacy_{field}_sha256"]
 
 
-def test_v2_identity_and_declared_state_counts_survive_scheduling(tmp_path):
-    config = _v2()
-    config.pair_roster = _fixture_roster(config)
+@pytest.mark.parametrize("manifest", [MANIFEST, MIRROR])
+def test_v2_identity_and_declared_state_counts_survive_scheduling(tmp_path, manifest):
+    config = DatasetConfig.from_yaml(manifest)
     items = config.scheduled_work_items(2)
     assert items[0] == ("1G9V_1A00", "non-apo")
     assert len(items) == len(set(items)) == len(config.scheduled_targets(2)) == 1982
@@ -42,7 +54,34 @@ def test_v2_identity_and_declared_state_counts_survive_scheduling(tmp_path):
     runner = DatasetRunner(results_dir=tmp_path / "out", dry_run=True)
     with pytest.raises(ProtocolError, match="crossdock_success_rate_2A"):
         runner.run_dataset(config)
+    with pytest.raises(ProtocolError, match="validated pair alignment"):
+        runner.run_dataset(config, structural_states=["apo"], metric_subset=["docking_power_top1"])
     assert not (runner.results_dir / V2_SLUG).exists()
+
+
+@pytest.mark.parametrize("key", ["roster_csv", "rejected_csv"])
+def test_v2_missing_files_and_legacy_pins_are_never_accepted(tmp_path, key):
+    metadata = yaml.safe_load(MIRROR.read_bytes())
+    # Emulate an installation that ships the definition without local CSVs.
+    external = tmp_path / "site-packages/flexaidds/dataset_runner/datasets" / MIRROR.name
+    external.parent.mkdir(parents=True)
+    for field in ("roster_csv", "rejected_csv"):
+        if field != key:
+            metadata[field] = str(ROOT / metadata[field])
+    external.write_text(yaml.safe_dump(metadata))
+    with pytest.raises(ProtocolError, match="cannot read pinned roster"):
+        DatasetConfig.from_yaml(external).scheduled_work_items(2)
+
+    metadata[key] = str(ROOT / metadata[key])
+    metadata[f"{key}_sha256"] = metadata["serialization_history"][f"legacy_{key}_sha256"]
+    external.write_text(yaml.safe_dump(metadata))
+    with pytest.raises(ProtocolError, match="SHA-256 mismatch"):
+        DatasetConfig.from_yaml(external).scheduled_work_items(2)
+
+    del metadata[key]
+    external.write_text(yaml.safe_dump(metadata))
+    with pytest.raises(ProtocolError, match=f"requires a pinned {key}"):
+        DatasetConfig.from_yaml(external)
 
 
 @pytest.mark.parametrize("field,pin", [
@@ -50,8 +89,8 @@ def test_v2_identity_and_declared_state_counts_survive_scheduling(tmp_path):
     ("rejected_sha256", "0" * 64),
 ])
 def test_v2_stale_or_missing_pin_refuses_the_whole_run(tmp_path, monkeypatch, field, pin):
-    config = _v2()
-    config.pair_roster = replace(_fixture_roster(config), **{field: pin})
+    config = DatasetConfig.from_yaml(MANIFEST)
+    config.pair_roster = replace(config.pair_roster, **{field: pin})
     other = DatasetConfig(slug="other", name="other", description="", targets=["REC"])
     runner = DatasetRunner(results_dir=tmp_path, dry_run=True)
     monkeypatch.setattr(runner, "discover_datasets", lambda: [other, config])
@@ -65,10 +104,10 @@ def test_v2_stale_or_missing_pin_refuses_the_whole_run(tmp_path, monkeypatch, fi
     "1g9v,1a00,non-apo\n1g9v,1a00,non-apo",
 ])
 def test_v2_rejects_invalid_or_duplicate_pair_even_when_pinned(tmp_path, row):
-    config = _v2()
+    config = DatasetConfig.from_yaml(MANIFEST)
     csv = tmp_path / "roster.csv"
     csv.write_text(f"ligand_pdb,target_pdb,receptor_state\n{row}\n")
-    config.pair_roster = replace(_fixture_roster(config), path=csv,
+    config.pair_roster = replace(config.pair_roster, path=csv,
                                  sha256=hashlib.sha256(csv.read_bytes()).hexdigest())
     with pytest.raises(ProtocolError, match="invalid donor|duplicate"):
         config.scheduled_work_items(2)

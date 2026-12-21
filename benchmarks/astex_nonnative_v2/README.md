@@ -92,6 +92,22 @@ the whole string as one DOI and reported it unregistered. The `|` delimiter is
 the fix because it is excluded from the DOI character class by construction, so
 the identifier now terminates unambiguously and resolves to the real citation.
 
+### CSV checksums and roster inspection
+
+Commit `ba31bac9` recorded the first accepted and rejected rosters. Commit
+`a16d7598` split the DOI from its page locator in every `pair_provenance`
+cell and converted CRLF line endings to LF. The 1,982 accepted pairs,
+187 rejected pairs, row order and all other fields stayed identical.
+Both YAML definitions pin the current CSV bytes and preserve the original
+digests under `serialization_history`. The dispatch tests reverse the two
+serialization changes in memory and verify both original digests.
+
+The Python scheduler checks both CSV files before listing donor, receptor
+and state tuples. A checkout containing the CSVs is required for the bundled
+definitions. Execution remains disabled until the donor reference has been
+verified in the receiver frame and the four v2 metrics cover the declared
+pairs. The site displacement values alone cannot transform ligand coordinates.
+
 ## Reproducing
 
 Every value is fetched or computed, none recalled. UniProt accessions from the
