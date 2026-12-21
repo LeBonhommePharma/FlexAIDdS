@@ -15,7 +15,7 @@ import pytest
 
 # Import hypothesis strategies if available
 try:
-    from hypothesis import given, strategies as st, settings, HealthCheck
+    from hypothesis import example, given, strategies as st, settings, HealthCheck
     from hypothesis import assume
     HAS_HYPOTHESIS = True
 except ImportError:
@@ -189,20 +189,21 @@ def test_binary_input_handled_safely(binary_data):
 
 
 @given(st.text(min_size=0, max_size=1000))
+@example("x" * 255)
+@example("x" * 253 + "é")
+@example("🐈" * 65)
 def test_filename_input_bounded(filename):
-    """
-    Property: Filename inputs should be bounded to filesystem limits.
-
-    Filenames should never exceed OS limits (typically 255 bytes).
-    """
-    max_filename_len = 255
-    safe_filename = filename[:max_filename_len]
-
-    # Property: Safe filename should fit in buffer
-    assert len(safe_filename.encode('utf-8')) < max_filename_len
-
-    # Property: Should be valid string
-    assert isinstance(safe_filename, str)
+    """A 255-byte buffer holds a whole UTF-8 prefix and a NUL terminator."""
+    capacity = 255
+    payload = filename.encode("utf-8")[:capacity - 1]
+    safe_filename = payload.decode("utf-8", errors="ignore")
+    encoded = safe_filename.encode("utf-8")
+    assert len(encoded) < capacity
+    assert filename.startswith(safe_filename)
+    # A shorter prefix is only valid when the next code point cannot fit.
+    if len(safe_filename) < len(filename):
+        following = filename[len(safe_filename)].encode("utf-8")
+        assert len(encoded) + len(following) >= capacity
 
 
 # ─── Property: Numerical Robustness ───────────────────────────────────────────
