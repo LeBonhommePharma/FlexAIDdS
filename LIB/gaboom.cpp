@@ -211,6 +211,12 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	// Typed protocol snapshot (env remains the compatibility adapter).
 	const flexaids::ProtocolConfig proto = flexaids::ProtocolConfig::from_env();
 
+	fprintf(stderr, "[GA-SEARCH] sec_guard=%d rescue_sync=%d mutation_31bit=%d "
+	        "rng_stream_fix=%d voronoi_keyed_jitter=%d phenotype_unique=%d\n",
+	        proto.sec_guard, proto.rescue_sync, proto.mutation_31bit,
+	        flexaids_rng::rng_stream_fix_enabled(), flexaids_rng::voronoi_keyed_jitter_enabled(),
+	        flexaids::new_search::phenotype_unique_enabled());
+
 	// ── OMP thread default: 2/worker if OMP_NUM_THREADS not set in environment.
 	// Leaves headroom for Metal dispatch and OS scheduling on M3 Pro 11 P-cores.
 	// OMP_NUM_THREADS is a platform OpenMP contract — left as raw getenv.
@@ -4835,6 +4841,8 @@ void mutate(gene *john,int num_genes,double mut_rate,const genlim* gene_lim){
 		               e[0] == 'T');
 	}
 	const bool use_granular = env_on && (gene_lim != nullptr);
+	const bool positive_domain = gene_lim && !use_granular &&
+	    flexaids::env_bool("FLEXAIDDS_MUTATION_31BIT", false);
 	if (use_granular) {
 		static bool s_logged = false;
 		if (!s_logged) {
@@ -4890,7 +4898,17 @@ void mutate(gene *john,int num_genes,double mut_rate,const genlim* gene_lim){
 			}
 			test <<= 1;
 		}
-		john[j].to_int32 ^= static_cast<int32_t>(optr);
+		// Always consume 32 draws, even when the sign bit is outside the
+		// selected domain. Mask after XOR so an inherited sign bit is safe too.
+		const uint32_t mutated = static_cast<uint32_t>(john[j].to_int32) ^ optr;
+		john[j].to_int32 = static_cast<int32_t>(
+		    positive_domain ? mutated & MAX_RANDOM_VALUE : mutated);
+		if (gene_lim && john[j].to_int32 < 0) {
+			static const int warned = std::fprintf(stderr,
+			    "[GA-MUTATION] Legacy sign-bit flips decode at the lower bound. "
+			    "FLEXAIDDS_MUTATION_31BIT=1 keeps codes nonnegative.\n");
+			(void)warned;
+		}
 	}
 
 	if (force_pheno) {

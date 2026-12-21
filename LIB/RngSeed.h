@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <random>
 #include <map>
@@ -268,6 +269,28 @@ inline float keyed_jitter(std::uint64_t identity, int axis, float amp = 0.005f)
     const float u = static_cast<float>(
         static_cast<std::uint32_t>(h >> 40) * (1.0 / 16777216.0));
     return (2.f * u - 1.f) * amp;
+}
+
+// This is the actual three-axis Voronoi hull fallback, also exercised by
+// fixed-seed GA interleaving tests. The identity must use all original
+// coordinates before the first displacement changes the atom.
+inline void apply_voronoi_jitter(float* coords, int atom_number)
+{
+    if (voronoi_keyed_jitter_enabled()) {
+        const auto id = pose_atom_identity(atom_number, coords[0], coords[1], coords[2]);
+        for (int axis = 0; axis < 3; ++axis) coords[axis] += keyed_jitter(id, axis);
+        return;
+    }
+    if (!rng_stream_fix_enabled()) {
+        static const int warned = std::fprintf(stderr,
+            "[GA-RNG] Legacy Voronoi jitter can rewind the same thread's GA stream. "
+            "FLEXAIDDS_RNG_STREAM_FIX=1 isolates streams. "
+            "FLEXAIDDS_VORONOI_KEYED_JITTER=1 keys jitter by pose and atom.\n");
+        (void)warned;
+    }
+    thread_local std::uniform_real_distribution<float> displacement(-0.005f, 0.005f);
+    auto& rng = lazy_thread_rng(0x0C0A11ULL);
+    for (int axis = 0; axis < 3; ++axis) coords[axis] += displacement(rng);
 }
 
 } // namespace flexaids_rng

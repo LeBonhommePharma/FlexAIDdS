@@ -974,35 +974,10 @@ RESTART:
 				origcoor[1] = azc[1];
 				origcoor[2] = azc[2];
 				
-				// perturb atom coordinates (deterministic when ga.seed/FLEXAID_SEED set)
-				if (flexaids_rng::voronoi_keyed_jitter_enabled()) {
-					// Independent of FLEXAIDDS_RNG_STREAM_FIX (D6).
-					const int anum = VC->Calc[atomzero].atom
-						? VC->Calc[atomzero].atom->number : atomzero;
-					const std::uint64_t id = flexaids_rng::pose_atom_identity(
-						anum, origcoor[0], origcoor[1], origcoor[2]);
-					if (az_local) {
-						az_coor[0] += flexaids_rng::keyed_jitter(id, 0);
-						az_coor[1] += flexaids_rng::keyed_jitter(id, 1);
-						az_coor[2] += flexaids_rng::keyed_jitter(id, 2);
-					} else {
-						VC->Calc[atomzero].atom->coor[0] += flexaids_rng::keyed_jitter(id, 0);
-						VC->Calc[atomzero].atom->coor[1] += flexaids_rng::keyed_jitter(id, 1);
-						VC->Calc[atomzero].atom->coor[2] += flexaids_rng::keyed_jitter(id, 2);
-					}
-				} else {
-					thread_local std::uniform_real_distribution<float> vc_dist(-0.005f, 0.005f);
-					auto& vc_rng = flexaids_rng::lazy_thread_rng(0x0C0A11ULL);
-					if (az_local) {
-						az_coor[0] += vc_dist(vc_rng);
-						az_coor[1] += vc_dist(vc_rng);
-						az_coor[2] += vc_dist(vc_rng);
-					} else {
-						VC->Calc[atomzero].atom->coor[0] += vc_dist(vc_rng);
-						VC->Calc[atomzero].atom->coor[1] += vc_dist(vc_rng);
-						VC->Calc[atomzero].atom->coor[2] += vc_dist(vc_rng);
-					}
-				}
+				const int atom_number = VC->Calc[atomzero].atom
+				    ? VC->Calc[atomzero].atom->number : atomzero;
+				flexaids_rng::apply_voronoi_jitter(
+				    az_local ? az_coor : VC->Calc[atomzero].atom->coor, atom_number);
 
 				// Log-only; dead unless FLEXAIDDS_VCT_FAILSAFE_DIAG is set.
 				// Reports which branch supplied the displacement and its actual

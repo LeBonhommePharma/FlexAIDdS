@@ -470,6 +470,75 @@ TEST(GaEvaluation, DeterministicGenerationZeroUsesOneActualWorkerAndStableScores
 #endif
 }
 
+TEST(GaSearchIntegrity, MutationDomainPreservesDrawOrderAndEliminatesSignCollapse) {
+    GaScopedEnvironment coarse("FLEXAIDDS_MUTATION_GRANULAR", "0");
+    GaScopedEnvironment classic("FLEXAIDDS_PHENOTYPE_UNIQUE", "0");
+    GaScopedEnvironment architecture("FLEXAIDDS_NEW_SEARCH_ARCH", nullptr);
+    genlim lim{};
+    lim.min = -50;
+    lim.max = 49;
+    lim.del = 1;
+    lim.bin = 0.01;
+    lim.nbin = 100;
+    std::vector<gene> before(20000);
+    std::vector<genlim> limits(before.size(), lim);
+    for (int i = 0; i < static_cast<int>(before.size()); ++i)
+        before[i].to_int32 = ictogene(&lim, i % 100 - 50.0);
+    auto legacy = before;
+    auto safe = before;
+    double next_draw;
+    {
+        GaScopedEnvironment arm("FLEXAIDDS_MUTATION_31BIT", "off");
+        flexaids_rng::set_master_seed(12345);
+        mutate(legacy.data(), static_cast<int>(legacy.size()), 0.05, limits.data());
+        next_draw = RandomDouble();
+    }
+    {
+        GaScopedEnvironment arm("FLEXAIDDS_MUTATION_31BIT", "on");
+        flexaids_rng::set_master_seed(12345);
+        mutate(safe.data(), static_cast<int>(safe.size()), 0.05, limits.data());
+        EXPECT_DOUBLE_EQ(RandomDouble(), next_draw);
+    }
+    int negative = 0, legacy_min = 0, safe_min = 0;
+    for (size_t i = 0; i < safe.size(); ++i) {
+        EXPECT_GE(safe[i].to_int32, 0);
+        EXPECT_EQ(safe[i].to_int32, legacy[i].to_int32 & MAX_RANDOM_VALUE);
+        negative += legacy[i].to_int32 < 0;
+        legacy_min += genetoic(&lim, legacy[i].to_int32) == lim.min;
+        safe_min += genetoic(&lim, safe[i].to_int32) == lim.min;
+    }
+    EXPECT_GT(negative, 0);
+    EXPECT_LT(safe_min, legacy_min);
+}
+
+TEST(GaSearchIntegrity, VoronoiFallbackInterleavesWithRealGaDrawsUnderAllFourSettings) {
+    GaScopedEnvironment seed("FLEXAID_SEED", "12345");
+    for (bool isolated : {false, true}) {
+        for (bool keyed : {false, true}) {
+            GaScopedEnvironment streams("FLEXAIDDS_RNG_STREAM_FIX", isolated ? "1" : "0");
+            GaScopedEnvironment jitter("FLEXAIDDS_VORONOI_KEYED_JITTER", keyed ? "1" : "0");
+            flexaids_rng::set_master_seed(12345);
+            const double first = RandomDouble();
+            const double second = RandomDouble();
+            ASSERT_NE(first, second);
+            flexaids_rng::set_master_seed(12345);
+            EXPECT_DOUBLE_EQ(RandomDouble(), first);
+            float coords[3]{1, 2, 3};
+            flexaids_rng::apply_voronoi_jitter(coords, 7);
+            EXPECT_DOUBLE_EQ(RandomDouble(), isolated || keyed ? second : first);
+            const auto id = flexaids_rng::pose_atom_identity(7, 1, 2, 3);
+            auto reference = flexaids_rng::make_thread_rng(0x0C0A11ULL);
+            std::uniform_real_distribution<float> displacement(-0.005f, 0.005f);
+            for (int axis = 0; axis < 3; ++axis) {
+                const float offset = keyed ? flexaids_rng::keyed_jitter(id, axis)
+                                           : displacement(reference);
+                EXPECT_FLOAT_EQ(coords[axis], static_cast<float>(axis + 1) + offset);
+            }
+        }
+    }
+    flexaids_rng::set_master_seed(12345); // refresh cached flags after scoped overrides
+}
+
 TEST(GaSearchGuard, WideningFullHistogramAndOneDiverseGeneCannotStop) {
     std::vector<double> initial(1000);
     ChromArray population(1000, 4);
