@@ -149,6 +149,7 @@ struct ProtocolConfig {
     ///   FLEXAIDDS_ELECTION_SHANNON_F=1 (legacy alias, same bit)
     /// Force OFF path: FLEXAIDDS_ELECTION_LEGACY_ZH=1.
     /// When unset → Softβ S1 OFF (CF rank-0 / legacy ZH; no Softβ claim).
+    bool softbeta_coords{false};  ///< FLEXAIDDS_SOFTBETA_COORDS (mode measure)
     bool election_shannon_free_energy{false}; ///< Softβ S1 (SOFTBETA_ELECTION / SHANNON_F)
     /// Soft-β temperature T for Ĝ. 0 → resolve at election:
     /// dock TEMPER / DockingConfig::temperature, else (legacy ZH) SCORE_TAU, else 298 K.

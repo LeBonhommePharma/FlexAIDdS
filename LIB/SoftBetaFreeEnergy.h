@@ -139,12 +139,14 @@ inline double acf(const std::vector<double>& energies, SoftT T_soft) noexcept
     return free_energy_G(energies, T_soft);
 }
 
-/// Strict re-rank modes for duplicate-invariant Softβ.
+/// Historical score-only policies. Neither can identify a physical geometry.
+/// The opt-in coordinate measure deduplicates before calling free_energy().
 enum class StrictRerankMode {
     /// Collapse exact equal CF values then classic free_energy (default claim path).
     /// Near-duplicates (dense basin with slight CF variation) still contribute to Z;
     /// exact clones of the same CF do not inflate Softβ.
-    UniqueGeometry,
+    UniqueScore,
+    UniqueGeometry = UniqueScore,  ///< Backwards-compatible historical name.
     /// Log-mean-exp over unique finite energies (multiplicity-agnostic mean exp).
     /// Prefer UniqueGeometry for mode election; LogMeanExp for diagnostics.
     LogMeanExp,

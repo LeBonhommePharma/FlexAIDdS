@@ -4,6 +4,8 @@
 #include "simd_distance.h"
 #include "statmech.h"
 #include "SoftBetaFreeEnergy.h"
+#include "SoftBetaCoordinateMeasure.h"
+#include "BindingMode.h"
 #include "EnvFlags.h"
 #include "PoseProvenance.h"
 #include "ClusterRepMode.h"
@@ -312,6 +314,19 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
 		}
 	}
 
+	const bool coordinate_measure = flexaids::soft_beta::coordinate_measure_enabled();
+	auto measured_members = [&](int head, bool emitted, double head_score) {
+		flexaids::soft_beta::CoordinateMeasure measure;
+		auto model = [&](int k) { return chromosome_model_index(chrom[k], *FA, GB->num_genes); };
+		auto coords = [&](int k) { return coord_cache.data() + static_cast<size_t>(k) * coord_stride; };
+		if (emitted) measure.set_emitted_head(model(head), coords(head), coord_stride, head_score);
+		for (int k = 0; k < num_chrom; ++k) {
+			if (Clus_GAPOP[k] == head)
+				measure.add(model(k), coords(k), coord_stride, chrom[k].app_evalue);
+		}
+		return measure.energies();
+	};
+
 	// Clustering part — uses cached coordinates + SIMD distance
 	while(n_unclus > 0)
 	{
@@ -382,18 +397,19 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
 			static const bool legacy_acf =
 				flexaids::env_bool("FLEXAIDDS_ELECT_LEGACY_ACF");
 			std::vector<double> member_energies;
-			member_energies.reserve(static_cast<size_t>(num_chrom));
-			for (int k = 0; k < num_chrom; ++k) {
-				if (Clus_GAPOP[k] == j && std::isfinite(chrom[k].app_evalue))
-					member_energies.push_back(chrom[k].app_evalue);
+			if (coordinate_measure) {
+				member_energies = measured_members(j, false, 0);
+			} else {
+				member_energies.reserve(static_cast<size_t>(num_chrom));
+				for (int k = 0; k < num_chrom; ++k) {
+					if (Clus_GAPOP[k] == j && std::isfinite(chrom[k].app_evalue))
+						member_energies.push_back(chrom[k].app_evalue);
+				}
 			}
 			const double T_soft = static_cast<double>(FA->temperature);
-			Clus_ACF[num_of_clusters] =
-				legacy_acf
-					? flexaids::soft_beta::acf(member_energies, T_soft)
-					: flexaids::soft_beta::free_energy_strict(
-					      member_energies, T_soft,
-					      flexaids::soft_beta::StrictRerankMode::UniqueGeometry).G;
+			Clus_ACF[num_of_clusters] = legacy_acf || coordinate_measure
+				? flexaids::soft_beta::acf(member_energies, T_soft)
+				: flexaids::soft_beta::free_energy_strict(member_energies, T_soft).G;
 		}
 		num_of_clusters++;
 
@@ -884,6 +900,8 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
 			// Deprecated compatibility key; see thermo_claim_validity above.
 			snprintf(tmpremark, MAX_REMARK, "REMARK free_energy = %.6f\n", td.free_energy);
 			safe_remark_cat(remark, tmpremark, &remark_len);
+			if (coordinate_measure)
+				safe_remark_cat(remark, "REMARK soft_beta_measure = model_serial_xyz_0.001A_min_cf\n", &remark_len);
 			snprintf(tmpremark, MAX_REMARK, "REMARK soft_beta_G = %.6f\n", Clus_ACF[j]);
 			safe_remark_cat(remark, tmpremark, &remark_len);
 			snprintf(tmpremark, MAX_REMARK, "REMARK enthalpy = %.6f\n", td.mean_energy);
@@ -1027,15 +1045,20 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
 				mcf_path = mcf_path.substr(0, mcf_path.size() - 4) + ".mcf";
 			FILE* mf = fopen(mcf_path.c_str(), "w");
 			if (mf) {
-				// Head chromosome (guaranteed first so member_cfs[0] == head CF).
-				// Use the pose-consistent apparent CF (emit_app_value): a phantom
-				// stored app_evalue (Bug 5, 1HP0) must not reach the pooled
-				// selector, which reads member_cfs[0] from this sidecar.
-				fprintf(mf, "%.6f\n", emit_app_value);
-				// Members: scan all chromosomes assigned to this cluster head
-				for (int k = 0; k < num_chrom; ++k) {
-					if (k != Clus_TOP[j] && Clus_GAPOP[k] == Clus_TOP[j])
-						fprintf(mf, "%.6f\n", chrom[k].app_evalue);
+				if (coordinate_measure) {
+					for (double e : measured_members(Clus_TOP[j], true, emit_app_value))
+						fprintf(mf, "%.17g\n", e);
+				} else {
+					// Head chromosome (guaranteed first so member_cfs[0] == head CF).
+					// Use the pose-consistent apparent CF (emit_app_value): a phantom
+					// stored app_evalue (Bug 5, 1HP0) must not reach the pooled
+					// selector, which reads member_cfs[0] from this sidecar.
+					fprintf(mf, "%.6f\n", emit_app_value);
+					// Members: scan all chromosomes assigned to this cluster head
+					for (int k = 0; k < num_chrom; ++k) {
+						if (k != Clus_TOP[j] && Clus_GAPOP[k] == Clus_TOP[j])
+							fprintf(mf, "%.6f\n", chrom[k].app_evalue);
+					}
 				}
 				fclose(mf);
 			}

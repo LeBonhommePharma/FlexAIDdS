@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "ProtocolConfig.h"
+#include "SoftBetaCoordinateMeasure.h"
 #include "EnvFlags.h"
 #include "json_value.h"
 
@@ -335,6 +336,7 @@ ProtocolConfig ProtocolConfig::from_env() {
 
     // gaboom / GA
     cfg.no_sec = env_present_any("FLEXAIDDS_NO_SEC");
+    cfg.softbeta_coords = flexaids::soft_beta::coordinate_measure_enabled();
     cfg.sec_guard = flexaids::env_bool("FLEXAIDDS_SEC_GUARD", false);
     cfg.rescue_sync = flexaids::env_bool("FLEXAIDDS_RESCUE_SYNC", false);
     cfg.mutation_31bit = flexaids::env_bool("FLEXAIDDS_MUTATION_31BIT", false);
@@ -453,6 +455,7 @@ std::string ProtocolConfig::to_json() const {
     json_bool(o, "election_v135", election_v135);
     o << "\"election_score_tau\":" << election_score_tau << ',';
     json_bool(o, "election_include_singletons", election_include_singletons);
+    json_bool(o, "softbeta_coords", softbeta_coords);
     json_bool(o, "election_shannon_free_energy", election_shannon_free_energy);
     o << "\"election_soft_T\":" << election_soft_T << ',';
     json_bool(o, "hvib_enabled", hvib_enabled);
@@ -589,6 +592,8 @@ ProtocolConfig ProtocolConfig::from_json(const std::string& json_text) {
     if (!root["election_include_singletons"].is_null())
         cfg.election_include_singletons =
             root["election_include_singletons"].as_bool(false);
+    if (!root["softbeta_coords"].is_null())
+        cfg.softbeta_coords = root["softbeta_coords"].as_bool(false);
     if (!root["election_shannon_free_energy"].is_null())
         cfg.election_shannon_free_energy =
             root["election_shannon_free_energy"].as_bool(false);

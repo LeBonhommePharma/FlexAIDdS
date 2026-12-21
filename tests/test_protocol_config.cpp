@@ -772,3 +772,14 @@ TEST(ProtocolConfig, DsvibModeSurvivesTheJsonRoundTrip) {
         << "a control run and a -T*dS_vib run must be distinguishable in the "
            "stored receipt";
 }
+
+TEST(ProtocolConfig, CoordinateMeasureIsOptInAndCanBeReplayed) {
+    ScopedEnv enabled("FLEXAIDDS_SOFTBETA_COORDS", "yes");
+    ScopedEnv legacy("FLEXAIDDS_ELECT_LEGACY_ACF", nullptr);
+    const auto config = flexaids::ProtocolConfig::from_env();
+    EXPECT_TRUE(config.softbeta_coords);
+    EXPECT_TRUE(flexaids::ProtocolConfig::from_json(config.to_json()).softbeta_coords);
+    EXPECT_FALSE(flexaids::ProtocolConfig::from_json("{}").softbeta_coords);
+    ScopedEnv replay("FLEXAIDDS_ELECT_LEGACY_ACF", "1");
+    EXPECT_FALSE(flexaids::ProtocolConfig::from_env().softbeta_coords);
+}

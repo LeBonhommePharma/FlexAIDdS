@@ -8,6 +8,8 @@
 #include "../LIB/statmech.h"
 #include "../LIB/gaboom.h"
 #include "../LIB/SoftBetaFreeEnergy.h"
+#include "../LIB/SoftBetaCoordinateMeasure.h"
+#include "../LIB/DensityPeakDistance.h"
 #include <limits>
 #include <cmath>
 #include <cstring>
@@ -463,7 +465,6 @@ TEST(SoftBetaGatedElection, SoftBetaDoesNotInventEnergies) {
     EXPECT_EQ(i_sb, 2u);  // S=0 → Ĝ=CF for all singletons
 }
 
-#include "../LIB/DensityPeakDistance.h"
 
 TEST(DensityPeakDistance, EveryPairSurvivesReordering) {
     using flexaids::density_peak::pair_index;
@@ -487,4 +488,51 @@ TEST(DensityPeakDistance, ShortAndTiedSamplesDoNotStallOrOverrun) {
         distances.back() = 3;
         EXPECT_GE(cutoff_from_sorted(distances.data(), n), 1);
     }
+}
+
+
+TEST(SoftBetaCoordinates, DistinctGeometriesRetainMultiplicityAcrossScoreRoundoff) {
+    const float a[] = {0, 1, 2, 3, 4, 5};
+    const float b[] = {0, 1, 2, 3, 4, 6};
+    const auto score = [&](double second) {
+        flexaids::soft_beta::CoordinateMeasure measure;
+        measure.add(0, a, 6, -30);
+        measure.add(0, b, 6, second);
+        return flexaids::soft_beta::free_energy(measure.energies(), 300);
+    };
+    const auto equal = score(-30);
+    EXPECT_EQ(equal.n, 2);
+    EXPECT_NEAR(equal.G, -30 - 300 * std::log(2.0), 1e-12);
+    EXPECT_NEAR(score(-30 + 1e-7).G, equal.G, 1e-7);
+    EXPECT_NEAR(equal.G, equal.H - 300 * equal.S, 1e-12);
+}
+
+TEST(SoftBetaCoordinates, CoordinateCellAndModelDefineIdentity) {
+    const float a[] = {0, 1, 2, 3, 4, 5};
+    const float near[] = {0, 1, 2, 3, 4, 5.0001f};
+    const float next[] = {0, 1, 2, 3, 4, 5.001f};
+    flexaids::soft_beta::CoordinateMeasure measure;
+    measure.add(0, a, 6, -29);
+    measure.add(0, near, 6, -30);
+    measure.add(0, a, 6, -29);
+    EXPECT_EQ(measure.energies(), std::vector<double>{-30});
+    measure.add(1, a, 6, -29);
+    measure.add(0, next, 6, -28);
+    EXPECT_EQ(measure.energies(), (std::vector<double>{-30, -29, -28}));
+    // A simultaneous atom permutation and reversal of the observation order
+    // leave the same set. This is serial identity, without symmetry fitting.
+    const float ap[] = {3, 4, 5, 0, 1, 2};
+    const float np[] = {3, 4, 5.001f, 0, 1, 2};
+    flexaids::soft_beta::CoordinateMeasure reversed;
+    reversed.add(0, np, 6, -28);
+    reversed.add(1, ap, 6, -29);
+    reversed.add(0, ap, 6, -30);
+    reversed.add(0, ap, 6, -29);
+    EXPECT_EQ(measure.energies(), reversed.energies());
+    measure.set_emitted_head(0, a, 6, -27);
+    measure.add(0, a, 6, -500);
+    EXPECT_EQ(measure.energies(), (std::vector<double>{-27, -29, -28}));
+    EXPECT_THROW(measure.add(0, a, 5, -30), std::invalid_argument);
+    const float invalid[] = {0, NAN, 0};
+    EXPECT_THROW(measure.add(0, invalid, 3, -30), std::invalid_argument);
 }

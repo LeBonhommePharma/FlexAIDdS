@@ -8,6 +8,7 @@
 #include "receptor_strain.h"
 #include "fast_optics.hpp"
 #include "SoftBetaFreeEnergy.h"
+#include "SoftBetaCoordinateMeasure.h"
 #include "RngSeed.h"
 #include "PoseProvenance.h"
 #include "tencom_ledger.h"
@@ -553,7 +554,7 @@ static bool use_legacy_acf_election()
 static flexaids::soft_beta::FreeEnergy soft_beta_mode_free_energy(
 	const std::vector<double>& energies, double T_soft)
 {
-	if (use_legacy_acf_election())
+	if (use_legacy_acf_election() || flexaids::soft_beta::coordinate_measure_enabled())
 		return flexaids::soft_beta::free_energy(energies, T_soft);
 	return flexaids::soft_beta::free_energy_strict(
 		energies, T_soft, flexaids::soft_beta::StrictRerankMode::UniqueGeometry);
@@ -562,16 +563,21 @@ static flexaids::soft_beta::FreeEnergy soft_beta_mode_free_energy(
 static std::vector<double> soft_beta_mode_energies(const std::vector<Pose>& poses,
                                                    double pb_elect_factor)
 {
+	const bool by_coords = flexaids::soft_beta::coordinate_measure_enabled();
+	flexaids::soft_beta::CoordinateMeasure measure;
 	std::vector<double> energies;
-	energies.reserve(poses.size());
+	if (!by_coords) energies.reserve(poses.size());
 	for (const auto& pose : poses) {
 		double e = static_cast<double>(pose.CF);
 		// Election re-weight: lift pb_clash from search weight to election weight.
 		if (pb_elect_factor != 0.0 && pose.chrom != nullptr)
 			e += pb_elect_factor * static_cast<double>(pose.chrom->cf.pb_clash);
-		if (std::isfinite(e))
+		if (by_coords)
+			measure.add(pose.model_index, pose.vPose.data(), pose.vPose.size(), e);
+		else if (std::isfinite(e))
 			energies.push_back(e);
 	}
+	if (by_coords) return measure.energies();
 	return energies;
 }
 
@@ -1050,6 +1056,8 @@ void BindingMode::output_BindingMode(int num_result, char* end_strfile, char* tm
 		snprintf(tmpremark, MAX_REMARK, kRemFreeE, td.free_energy);
 		safe_remark_cat(remark, tmpremark, &remark_len);
 		// Ranking objective (soft-β G̃); independent of the proxy ledger above.
+		if (flexaids::soft_beta::coordinate_measure_enabled())
+			safe_remark_cat(remark, "REMARK soft_beta_measure = model_serial_xyz_0.001A_min_cf\n", &remark_len);
 		snprintf(tmpremark, MAX_REMARK, kRemSoftBeta, this->compute_energy());
 		safe_remark_cat(remark, tmpremark, &remark_len);
 		snprintf(tmpremark, MAX_REMARK, kRemEnthalpy, td.mean_energy);
@@ -1085,17 +1093,28 @@ void BindingMode::output_BindingMode(int num_result, char* end_strfile, char* tm
 	// remaining finite members. Without this, FO path collapses to S̃=0, G̃=CF.
 	{
 		std::vector<double> mcf_vals;
-		mcf_vals.reserve(this->Poses.size());
-		if (Rep != this->Poses.end() && Rep->chrom != nullptr &&
-		    std::isfinite(Rep->chrom->app_evalue)) {
-			mcf_vals.push_back(Rep->chrom->app_evalue);
-		}
-		for (std::vector<Pose>::const_iterator it = this->Poses.begin();
-		     it != this->Poses.end(); ++it) {
-			if (it == Rep) continue;
-			if (it->chrom == nullptr) continue;
-			if (!std::isfinite(it->chrom->app_evalue)) continue;
-			mcf_vals.push_back(it->chrom->app_evalue);
+		if (flexaids::soft_beta::coordinate_measure_enabled()) {
+			flexaids::soft_beta::CoordinateMeasure measure;
+			if (Rep != this->Poses.end() && Rep->chrom)
+				measure.set_emitted_head(Rep->model_index, Rep->vPose.data(), Rep->vPose.size(),
+				                         Rep->chrom->app_evalue);
+			for (const auto& p : this->Poses) {
+				if (p.chrom) measure.add(p.model_index, p.vPose.data(), p.vPose.size(), p.chrom->app_evalue);
+			}
+			mcf_vals = measure.energies();
+		} else {
+			mcf_vals.reserve(this->Poses.size());
+			if (Rep != this->Poses.end() && Rep->chrom != nullptr &&
+			    std::isfinite(Rep->chrom->app_evalue)) {
+				mcf_vals.push_back(Rep->chrom->app_evalue);
+			}
+			for (std::vector<Pose>::const_iterator it = this->Poses.begin();
+			     it != this->Poses.end(); ++it) {
+				if (it == Rep) continue;
+				if (it->chrom == nullptr) continue;
+				if (!std::isfinite(it->chrom->app_evalue)) continue;
+				mcf_vals.push_back(it->chrom->app_evalue);
+			}
 		}
 		if (!mcf_vals.empty())
 			(void)write_mcf_sidecar(tmp_end_strfile, mcf_vals);
