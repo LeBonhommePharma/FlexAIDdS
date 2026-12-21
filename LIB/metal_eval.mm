@@ -633,6 +633,12 @@ MetalEvalCtx* metal_eval_init(int   n_atoms,
                                const float* h_emat_sampled,
                                int   n_emat_samples)
 {
+    if (n_atoms <= 0 || n_types <= 0 || max_pop <= 0 || n_emat_samples <= 0 ||
+        !h_atom_xyz || !h_atom_type || !h_atom_radius || !h_emat_sampled) {
+        fprintf(stderr, "metal_eval: invalid init arguments\n");
+        return nullptr;
+    }
+
     // Value-initialize so ObjC ARC pointers start nil and scalars start 0
     // (memset on a struct containing id<MTL*> is invalid under ARC).
     MetalEvalCtx* ctx = new MetalEvalCtx{};
@@ -643,113 +649,164 @@ MetalEvalCtx* metal_eval_init(int   n_atoms,
     ctx->lig_last  = lig_last;
     ctx->perm      = perm;
 
-    ctx->device = MTLCreateSystemDefaultDevice();
-    if (!ctx->device) {
-        fprintf(stderr, "metal_eval: no Metal device found\n");
-        delete ctx;
-        return nullptr;
-    }
-    ctx->queue = [ctx->device newCommandQueue];
+    @autoreleasepool {
+        ctx->device = MTLCreateSystemDefaultDevice();
+        if (!ctx->device) {
+            fprintf(stderr, "metal_eval: no Metal device found\n");
+            delete ctx;
+            return nullptr;
+        }
+        ctx->queue = [ctx->device newCommandQueue];
+        if (!ctx->queue) {
+            fprintf(stderr, "metal_eval: failed to create Metal command queue\n");
+            delete ctx;
+            return nullptr;
+        }
 
-    NSError* err = nil;
-    NSString* src = [NSString stringWithUTF8String:kMSLSource];
-    id<MTLLibrary> lib = [ctx->device newLibraryWithSource:src options:nil error:&err];
-    if (!lib) {
-        fprintf(stderr, "metal_eval: shader compile error: %s\n",
-                [[err localizedDescription] UTF8String]);
-        delete ctx;
-        return nullptr;
-    }
-    id<MTLFunction> fn = [lib newFunctionWithName:@"kernel_eval_cf_full"];
-    ctx->pipeline = [ctx->device newComputePipelineStateWithFunction:fn error:&err];
-    if (!ctx->pipeline) {
-        fprintf(stderr, "metal_eval: pipeline error: %s\n",
-                [[err localizedDescription] UTF8String]);
-        delete ctx;
-        return nullptr;
-    }
-    id<MTLFunction> fn_multi = [lib newFunctionWithName:@"kernel_eval_cf_multi"];
-    if (fn_multi) {
-        ctx->pipeline_multi = [ctx->device newComputePipelineStateWithFunction:fn_multi error:&err];
-        if (!ctx->pipeline_multi)
-            fprintf(stderr, "metal_eval: pipeline_multi compile warning: %s\n",
+        NSError* err = nil;
+        NSString* src = [NSString stringWithUTF8String:kMSLSource];
+        id<MTLLibrary> lib = [ctx->device newLibraryWithSource:src options:nil error:&err];
+        if (!lib) {
+            fprintf(stderr, "metal_eval: shader compile error: %s\n",
                     err ? [[err localizedDescription] UTF8String] : "unknown");
-    }
+            delete ctx;
+            return nullptr;
+        }
+        id<MTLFunction> fn = [lib newFunctionWithName:@"kernel_eval_cf_full"];
+        if (!fn) {
+            fprintf(stderr, "metal_eval: missing kernel_eval_cf_full function\n");
+            delete ctx;
+            return nullptr;
+        }
+        ctx->pipeline = [ctx->device newComputePipelineStateWithFunction:fn error:&err];
+        if (!ctx->pipeline) {
+            fprintf(stderr, "metal_eval: pipeline error: %s\n",
+                    err ? [[err localizedDescription] UTF8String] : "unknown");
+            delete ctx;
+            return nullptr;
+        }
+        id<MTLFunction> fn_multi = [lib newFunctionWithName:@"kernel_eval_cf_multi"];
+        if (fn_multi) {
+            ctx->pipeline_multi = [ctx->device newComputePipelineStateWithFunction:fn_multi error:&err];
+            if (!ctx->pipeline_multi)
+                fprintf(stderr, "metal_eval: pipeline_multi compile warning: %s\n",
+                        err ? [[err localizedDescription] UTF8String] : "unknown");
+        }
 
-    auto newBuf = [&](const void* data, size_t bytes) -> id<MTLBuffer> {
-        return [ctx->device newBufferWithBytes:data length:bytes
-                                       options:MTLResourceStorageModeShared];
-    };
-    auto newLen = [&](size_t bytes) -> id<MTLBuffer> {
-        return [ctx->device newBufferWithLength:(bytes ? bytes : sizeof(float))
-                                       options:MTLResourceStorageModeShared];
-    };
+        auto newBuf = [&](const void* data, size_t bytes) -> id<MTLBuffer> {
+            return [ctx->device newBufferWithBytes:data length:bytes
+                                           options:MTLResourceStorageModeShared];
+        };
+        auto newLen = [&](size_t bytes) -> id<MTLBuffer> {
+            return [ctx->device newBufferWithLength:(bytes ? bytes : sizeof(float))
+                                           options:MTLResourceStorageModeShared];
+        };
 
-    ctx->buf_atom_xyz    = newBuf(h_atom_xyz,    (size_t)n_atoms * 3 * sizeof(float));
-    ctx->buf_atom_type   = newBuf(h_atom_type,   (size_t)n_atoms     * sizeof(int));
-    ctx->buf_atom_radius = newBuf(h_atom_radius, (size_t)n_atoms     * sizeof(float));
-    ctx->buf_emat_sampled= newBuf(h_emat_sampled,
-                                  (size_t)n_types * n_types * n_emat_samples * sizeof(float));
+        ctx->buf_atom_xyz    = newBuf(h_atom_xyz,    (size_t)n_atoms * 3 * sizeof(float));
+        ctx->buf_atom_type   = newBuf(h_atom_type,   (size_t)n_atoms     * sizeof(int));
+        ctx->buf_atom_radius = newBuf(h_atom_radius, (size_t)n_atoms     * sizeof(float));
+        ctx->buf_emat_sampled= newBuf(h_emat_sampled,
+                                      (size_t)n_types * n_types * n_emat_samples * sizeof(float));
 
-    ctx->max_genes = 256;
-    ctx->buf_genes_f = newLen((size_t)max_pop * ctx->max_genes * sizeof(float));
-    ctx->buf_out     = newLen((size_t)METAL_CF_CHANNELS * max_pop * sizeof(float));
+        ctx->max_genes = 256;
+        ctx->buf_genes_f = newLen((size_t)max_pop * ctx->max_genes * sizeof(float));
+        ctx->buf_out     = newLen((size_t)METAL_CF_CHANNELS * max_pop * sizeof(float));
 
-    // Dummy extra buffers by default (disabled terms never index them).
-    ctx->buf_pbvdw        = newLen(0);
-    ctx->buf_charge       = newLen(0);
-    ctx->buf_hflags       = newLen(0);
-    ctx->buf_cons_i       = newLen(0);
-    ctx->buf_cons_j       = newLen(0);
-    ctx->buf_cons_bondlen = newLen(0);
-    ctx->buf_cons_maxdist = newLen(0);
-    ctx->buf_gist         = newLen(0);
+        // Dummy extra buffers by default (disabled terms never index them).
+        ctx->buf_pbvdw        = newLen(0);
+        ctx->buf_charge       = newLen(0);
+        ctx->buf_hflags       = newLen(0);
+        ctx->buf_cons_i       = newLen(0);
+        ctx->buf_cons_j       = newLen(0);
+        ctx->buf_cons_bondlen = newLen(0);
+        ctx->buf_cons_maxdist = newLen(0);
+        ctx->buf_gist         = newLen(0);
+
+        if (!ctx->buf_atom_xyz || !ctx->buf_atom_type || !ctx->buf_atom_radius ||
+            !ctx->buf_emat_sampled || !ctx->buf_genes_f || !ctx->buf_out ||
+            !ctx->buf_pbvdw || !ctx->buf_charge || !ctx->buf_hflags ||
+            !ctx->buf_cons_i || !ctx->buf_cons_j || !ctx->buf_cons_bondlen ||
+            !ctx->buf_cons_maxdist || !ctx->buf_gist) {
+            fprintf(stderr, "metal_eval: failed to allocate initial Metal buffers\n");
+            delete ctx;
+            return nullptr;
+        }
+    } // @autoreleasepool
 
     return ctx;
 }
 
 void metal_eval_set_extra(MetalEvalCtx* ctx, const GpuCfExtraStatic* extra)
 {
-    if (!ctx || !extra) return;
+    if (!ctx || !ctx->device || !extra) return;
     const int N = ctx->n_atoms;
-    auto newBuf = [&](const void* data, size_t bytes) -> id<MTLBuffer> {
-        return [ctx->device newBufferWithBytes:data length:bytes
-                                       options:MTLResourceStorageModeShared];
-    };
+    @autoreleasepool {
+        auto newBuf = [&](const void* data, size_t bytes) -> id<MTLBuffer> {
+            return [ctx->device newBufferWithBytes:data length:bytes
+                                           options:MTLResourceStorageModeShared];
+        };
 
-    if (extra->atom_pbvdw) {
-        ctx->buf_pbvdw  = newBuf(extra->atom_pbvdw,  (size_t)N * sizeof(float));
-        ctx->has_pbvdw  = 1;
-    }
-    if (extra->atom_charge) {
-        ctx->buf_charge = newBuf(extra->atom_charge, (size_t)N * sizeof(float));
-        ctx->has_charge = 1;
-    }
-    if (extra->atom_hflags) {
-        ctx->buf_hflags = newBuf(extra->atom_hflags, (size_t)N * sizeof(int));
-        ctx->has_hflags = 1;
-    }
+        if (extra->atom_pbvdw) {
+            id<MTLBuffer> buf = newBuf(extra->atom_pbvdw, (size_t)N * sizeof(float));
+            if (!buf) throw FlexAIDException("metal_eval_set_extra: failed to allocate buf_pbvdw");
+            ctx->buf_pbvdw = buf;
+            ctx->has_pbvdw = 1;
+        } else {
+            ctx->has_pbvdw = 0;
+        }
+        if (extra->atom_charge) {
+            id<MTLBuffer> buf = newBuf(extra->atom_charge, (size_t)N * sizeof(float));
+            if (!buf) throw FlexAIDException("metal_eval_set_extra: failed to allocate buf_charge");
+            ctx->buf_charge = buf;
+            ctx->has_charge = 1;
+        } else {
+            ctx->has_charge = 0;
+        }
+        if (extra->atom_hflags) {
+            id<MTLBuffer> buf = newBuf(extra->atom_hflags, (size_t)N * sizeof(int));
+            if (!buf) throw FlexAIDException("metal_eval_set_extra: failed to allocate buf_hflags");
+            ctx->buf_hflags = buf;
+            ctx->has_hflags = 1;
+        } else {
+            ctx->has_hflags = 0;
+        }
 
-    ctx->n_cons = extra->n_cons;
-    if (extra->n_cons > 0 && extra->cons_i) {
-        ctx->buf_cons_i       = newBuf(extra->cons_i,       (size_t)extra->n_cons * sizeof(int));
-        ctx->buf_cons_j       = newBuf(extra->cons_j,       (size_t)extra->n_cons * sizeof(int));
-        ctx->buf_cons_bondlen = newBuf(extra->cons_bondlen, (size_t)extra->n_cons * sizeof(float));
-        ctx->buf_cons_maxdist = newBuf(extra->cons_maxdist, (size_t)extra->n_cons * sizeof(float));
-    }
+        if (extra->n_cons > 0 && extra->cons_i && extra->cons_j &&
+            extra->cons_bondlen && extra->cons_maxdist) {
+            id<MTLBuffer> bi = newBuf(extra->cons_i,       (size_t)extra->n_cons * sizeof(int));
+            id<MTLBuffer> bj = newBuf(extra->cons_j,       (size_t)extra->n_cons * sizeof(int));
+            id<MTLBuffer> bb = newBuf(extra->cons_bondlen, (size_t)extra->n_cons * sizeof(float));
+            id<MTLBuffer> bm = newBuf(extra->cons_maxdist, (size_t)extra->n_cons * sizeof(float));
+            if (!bi || !bj || !bb || !bm)
+                throw FlexAIDException("metal_eval_set_extra: failed to allocate constraint buffers");
+            ctx->buf_cons_i       = bi;
+            ctx->buf_cons_j       = bj;
+            ctx->buf_cons_bondlen = bb;
+            ctx->buf_cons_maxdist = bm;
+            ctx->n_cons = extra->n_cons;
+        } else {
+            ctx->n_cons = 0;
+        }
 
-    ctx->gist_nx = extra->gist_nx;
-    ctx->gist_ny = extra->gist_ny;
-    ctx->gist_nz = extra->gist_nz;
-    for (int k = 0; k < 3; ++k) {
-        ctx->gist_origin[k]    = extra->gist_origin[k];
-        ctx->gist_inv_delta[k] = extra->gist_inv_delta[k];
-    }
-    ctx->gist_weight = extra->gist_weight;
-    if (extra->gist_nx > 0 && extra->gist_data) {
-        size_t vox = (size_t)extra->gist_nx * extra->gist_ny * extra->gist_nz * sizeof(float);
-        ctx->buf_gist = newBuf(extra->gist_data, vox);
-    }
+        for (int k = 0; k < 3; ++k) {
+            ctx->gist_origin[k]    = extra->gist_origin[k];
+            ctx->gist_inv_delta[k] = extra->gist_inv_delta[k];
+        }
+        ctx->gist_weight = extra->gist_weight;
+        if (extra->gist_nx > 0 && extra->gist_ny > 0 && extra->gist_nz > 0 && extra->gist_data) {
+            size_t vox = (size_t)extra->gist_nx * extra->gist_ny * extra->gist_nz * sizeof(float);
+            id<MTLBuffer> bg = newBuf(extra->gist_data, vox);
+            if (!bg) throw FlexAIDException("metal_eval_set_extra: failed to allocate buf_gist");
+            ctx->buf_gist = bg;
+            ctx->gist_nx = extra->gist_nx;
+            ctx->gist_ny = extra->gist_ny;
+            ctx->gist_nz = extra->gist_nz;
+        } else {
+            ctx->gist_nx = 0;
+            ctx->gist_ny = 0;
+            ctx->gist_nz = 0;
+        }
+    } // @autoreleasepool
 }
 
 void metal_eval_set_params(MetalEvalCtx* ctx, const GpuCfParams* params)
@@ -789,13 +846,32 @@ void metal_eval_batch(MetalEvalCtx*       ctx,
                       const GpuCfParams*  params,
                       const GpuCfResults* out)
 {
+    if (!ctx || !ctx->pipeline || !ctx->queue) {
+        throw FlexAIDException("metal_eval: invalid or uninitialized Metal context");
+    }
+    if (!h_genes || !params || !out) {
+        throw FlexAIDException("metal_eval: null input/output pointer");
+    }
+    if (pop_size <= 0) {
+        throw FlexAIDException("metal_eval: pop_size must be > 0 (got " +
+            std::to_string(pop_size) + ")");
+    }
     if (pop_size > ctx->max_pop) {
         throw FlexAIDException("metal_eval: pop_size " + std::to_string(pop_size) +
             " exceeds max_pop " + std::to_string(ctx->max_pop));
     }
+    if (n_genes < 3) {
+        throw FlexAIDException("metal_eval: n_genes must be >= 3 (got " +
+            std::to_string(n_genes) + ")");
+    }
     if (n_genes > ctx->max_genes) {
         throw FlexAIDException("metal_eval: n_genes " + std::to_string(n_genes) +
             " exceeds max_genes " + std::to_string(ctx->max_genes));
+    }
+    const int n_lig = ctx->lig_last - ctx->lig_first + 1;
+    if (n_lig <= 0 || n_lig > 256) {
+        throw FlexAIDException("metal_eval: ligand atom count " +
+            std::to_string(n_lig) + " out of supported range [1, 256]");
     }
 
     @autoreleasepool {
@@ -810,9 +886,18 @@ void metal_eval_batch(MetalEvalCtx*       ctx,
     int mp_val = ctx->max_pop;
     id<MTLBuffer> buf_mp = [ctx->device newBufferWithBytes:&mp_val length:sizeof(int)
                                                    options:MTLResourceStorageModeShared];
+    if (!buf_kp || !buf_mp) {
+        throw FlexAIDException("metal_eval: failed to allocate parameter buffer(s)");
+    }
 
     id<MTLCommandBuffer>         cb  = [ctx->queue commandBuffer];
+    if (!cb) {
+        throw FlexAIDException("metal_eval: failed to create command buffer");
+    }
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (!enc) {
+        throw FlexAIDException("metal_eval: failed to create compute encoder");
+    }
     [enc setComputePipelineState:ctx->pipeline];
     [enc setBuffer:ctx->buf_atom_xyz     offset:0 atIndex:0];
     [enc setBuffer:ctx->buf_atom_type    offset:0 atIndex:1];
@@ -840,9 +925,10 @@ void metal_eval_batch(MetalEvalCtx*       ctx,
     [cb commit];
     [cb waitUntilCompleted];
 
-    if (cb.status == MTLCommandBufferStatusError) {
+    if (cb.status != MTLCommandBufferStatusCompleted) {
         NSString* desc = cb.error ? cb.error.localizedDescription : @"unknown";
-        throw FlexAIDException("metal_eval: GPU command buffer error: " +
+        throw FlexAIDException("metal_eval: GPU command buffer error (status=" +
+            std::to_string((unsigned long)cb.status) + "): " +
             std::string([desc UTF8String]));
     }
 
@@ -878,29 +964,41 @@ void metal_eval_batch_multi(MetalEvalCtx*               ctx,
 {
     if (n_complex <= 0) return;
 
+    if (!ctx || !ctx->queue || !ctx->pipeline_multi) {
+        throw FlexAIDException("metal_eval_batch_multi: invalid context or multi-complex pipeline unavailable");
+    }
+    if (!entries) {
+        throw FlexAIDException("metal_eval_batch_multi: null entries pointer");
+    }
+    if (pop_size <= 0 || n_genes < 3) {
+        throw FlexAIDException("metal_eval_batch_multi: invalid pop_size=" +
+            std::to_string(pop_size) + " or n_genes=" + std::to_string(n_genes));
+    }
+
     // Params: use whatever was stashed (default-zero = all extra terms off).
     GpuCfParams P;
     if (ctx->have_params) P = ctx->cur_params;
     else { memset(&P, 0, sizeof(P)); P.sas_weight = 1.0f; }
 
-    // Fast path / no-multi-kernel fallback: delegate to the full-fidelity single
-    // batch. (Only com/wal/sas outputs exist on the entry, so the extra channels
-    // are dropped — consistent with the multi contract.)
-    if (n_complex == 1 || !ctx->pipeline_multi) {
-        for (int ci = 0; ci < n_complex; ++ci) {
-            GpuCfResults r; memset(&r, 0, sizeof(r));
-            r.com = entries[ci].h_com_out;
-            r.wal = entries[ci].h_wal_out;
-            r.sas = entries[ci].h_sas_out;
-            metal_eval_batch(ctx, pop_size, n_genes, entries[ci].h_genes, &P, &r);
-        }
-        return;
-    }
-
     const int total_pop = n_complex * pop_size;
 
     int total_atoms = 0;
-    for (int ci = 0; ci < n_complex; ++ci) total_atoms += entries[ci].n_atoms;
+    for (int ci = 0; ci < n_complex; ++ci) {
+        const auto& e = entries[ci];
+        if (!e.h_atom_xyz || !e.h_atom_type || !e.h_atom_radius || !e.h_genes ||
+            !e.h_com_out || !e.h_wal_out || !e.h_sas_out) {
+            throw FlexAIDException("metal_eval_batch_multi: null buffer in entry " +
+                std::to_string(ci));
+        }
+        const int n_lig = e.lig_last - e.lig_first + 1;
+        if (e.n_atoms <= 0 || e.lig_first < 0 || e.lig_last < e.lig_first ||
+            e.lig_last >= e.n_atoms || n_lig <= 0 || n_lig > 256) {
+            throw FlexAIDException("metal_eval_batch_multi: invalid atom/ligand bounds in entry " +
+                std::to_string(ci) + " (n_atoms=" + std::to_string(e.n_atoms) +
+                ", n_lig=" + std::to_string(n_lig) + ")");
+        }
+        total_atoms += e.n_atoms;
+    }
 
     std::vector<float> xyz_all (total_atoms * 3);
     std::vector<int>   type_all(total_atoms);
@@ -956,8 +1054,19 @@ void metal_eval_batch_multi(MetalEvalCtx*               ctx,
     id<MTLBuffer> buf_mp    = mk(&mp, sizeof(mp));
     id<MTLBuffer> buf_descs = mk(descs.data(), descs.size() * sizeof(ComplexDescHost));
 
+    if (!buf_xyz || !buf_type || !buf_rad || !buf_genes ||
+        !buf_com || !buf_wal || !buf_sas || !buf_mp || !buf_descs) {
+        throw FlexAIDException("metal_eval_batch_multi: failed to allocate Metal buffer(s)");
+    }
+
     id<MTLCommandBuffer>         cb  = [ctx->queue commandBuffer];
+    if (!cb) {
+        throw FlexAIDException("metal_eval_batch_multi: failed to create command buffer");
+    }
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (!enc) {
+        throw FlexAIDException("metal_eval_batch_multi: failed to create compute encoder");
+    }
     [enc setComputePipelineState:ctx->pipeline_multi];
     [enc setBuffer:buf_xyz               offset:0 atIndex:0];
     [enc setBuffer:buf_type              offset:0 atIndex:1];
@@ -979,9 +1088,10 @@ void metal_eval_batch_multi(MetalEvalCtx*               ctx,
     [cb commit];
     [cb waitUntilCompleted];
 
-    if (cb.status == MTLCommandBufferStatusError) {
+    if (cb.status != MTLCommandBufferStatusCompleted) {
         NSString* desc = cb.error ? cb.error.localizedDescription : @"unknown";
-        throw FlexAIDException("metal_eval_batch_multi: GPU error: " +
+        throw FlexAIDException("metal_eval_batch_multi: GPU error (status=" +
+            std::to_string((unsigned long)cb.status) + "): " +
             std::string([desc UTF8String]));
     }
 

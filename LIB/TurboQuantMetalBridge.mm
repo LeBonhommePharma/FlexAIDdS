@@ -12,6 +12,7 @@
 #import <Foundation/Foundation.h>
 #include <cstring>
 #include <cstdio>
+#include <mutex>
 
 // GPU-side parameter struct (must match TurboQuant.metal QuantizeParams)
 struct TQMetalParams {
@@ -32,38 +33,45 @@ struct TQMetalState {
     id<MTLLibrary>             library      = nil;
     id<MTLComputePipelineState> quantize_pso = nil;
     id<MTLComputePipelineState> dequant_pso  = nil;
-    bool                       initialized  = false;
+    std::once_flag             init_flag;
+    bool                       valid        = false;
 
     bool init() {
-        if (initialized) return (device != nil);
+        std::call_once(init_flag, [this] {
+            @autoreleasepool {
+                device = MTLCreateSystemDefaultDevice();
+                if (!device) return;
 
-        initialized = true;
-        device = MTLCreateSystemDefaultDevice();
-        if (!device) return false;
+                // Load compiled metallib (path injected by CMake)
+                NSError* err = nil;
+                NSString* metallib_path = @TURBOQUANT_METALLIB_PATH;
+                library = [device newLibraryWithURL:[NSURL fileURLWithPath:metallib_path]
+                                              error:&err];
+                if (!library) {
+                    NSLog(@"[TurboQuant] metallib not found at %@: %@",
+                          metallib_path, err.localizedDescription);
+                    return;
+                }
 
-        // Load compiled metallib (path injected by CMake)
-        NSError* err = nil;
-        NSString* metallib_path = @TURBOQUANT_METALLIB_PATH;
-        library = [device newLibraryWithURL:[NSURL fileURLWithPath:metallib_path]
-                                       error:&err];
-        if (!library) {
-            NSLog(@"[TurboQuant] metallib not found at %@: %@",
-                  metallib_path, err.localizedDescription);
-            return false;
-        }
+                id<MTLFunction> fn_quant = [library newFunctionWithName:@"turboquant_quantize"];
+                id<MTLFunction> fn_deq   = [library newFunctionWithName:@"turboquant_dequantize"];
+                if (!fn_quant || !fn_deq) return;
 
-        id<MTLFunction> fn_quant = [library newFunctionWithName:@"turboquant_quantize"];
-        id<MTLFunction> fn_deq   = [library newFunctionWithName:@"turboquant_dequantize"];
-        if (!fn_quant || !fn_deq) return false;
+                quantize_pso = [device newComputePipelineStateWithFunction:fn_quant error:&err];
+                if (!quantize_pso) return;
 
-        quantize_pso = [device newComputePipelineStateWithFunction:fn_quant error:&err];
-        if (!quantize_pso) return false;
+                dequant_pso = [device newComputePipelineStateWithFunction:fn_deq error:&err];
+                if (!dequant_pso) return;
 
-        dequant_pso = [device newComputePipelineStateWithFunction:fn_deq error:&err];
-        if (!dequant_pso) return false;
+                queue = [device newCommandQueue];
+                if (!queue) return;
 
-        queue = [device newCommandQueue];
-        return (queue != nil);
+                valid = (device != nil && library != nil &&
+                         quantize_pso != nil && dequant_pso != nil &&
+                         queue != nil);
+            }
+        });
+        return valid;
     }
 };
 
@@ -89,7 +97,9 @@ bool turboquant_metal_batch_quantize(
     int           d,
     int           bit_width)
 {
-    if (N <= 0 || d <= 0) return false;
+    if (N <= 0 || d <= 0 || bit_width < 1 || bit_width > 8) return false;
+    if (num_boundaries <= 0 || num_boundaries > 256) return false;
+    if (!pi_data || !input_data || !out_indices || !out_norms || !boundaries) return false;
 
     auto& st = metal_state();
     if (!st.init()) return false;
@@ -123,15 +133,22 @@ bool turboquant_metal_batch_quantize(
     params.d              = static_cast<uint32_t>(d);
     params.bit_width      = static_cast<uint32_t>(bit_width);
     params.num_boundaries = static_cast<uint32_t>(num_boundaries);
-    params.num_centroids  = static_cast<uint32_t>(1 << bit_width);
+    params.num_centroids  = static_cast<uint32_t>(1u << bit_width);
 
     id<MTLBuffer> buf_params = [dev newBufferWithBytes:&params
                                                  length:sizeof(TQMetalParams)
                                                 options:MTLResourceStorageModeShared];
 
+    if (!buf_pi || !buf_in || !buf_idx || !buf_norm || !buf_bd || !buf_params) {
+        fprintf(stderr, "[TurboQuant] Failed to allocate Metal buffer(s) for quantize\n");
+        return false;
+    }
+
     // ── Dispatch ────────────────────────────────────────────────────────
     id<MTLCommandBuffer> cmd = [st.queue commandBuffer];
+    if (!cmd) return false;
     id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    if (!enc) return false;
 
     [enc setComputePipelineState:st.quantize_pso];
     [enc setBuffer:buf_pi    offset:0 atIndex:0];
@@ -157,8 +174,9 @@ bool turboquant_metal_batch_quantize(
     [cmd commit];
     [cmd waitUntilCompleted];
 
-    if (cmd.status == MTLCommandBufferStatusError) {
-        fprintf(stderr, "[TurboQuant] Metal command buffer error: %s\n",
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        fprintf(stderr, "[TurboQuant] Metal command buffer error (status=%lu): %s\n",
+                (unsigned long)cmd.status,
                 cmd.error ? [[cmd.error localizedDescription] UTF8String] : "unknown");
         return false;
     }
@@ -184,7 +202,9 @@ bool turboquant_metal_batch_dequantize(
     int            d,
     int            bit_width)
 {
-    if (N <= 0 || d <= 0) return false;
+    // TurboQuant.metal dequant kernel allocates threadgroup float tg_centroids[16] (b <= 4).
+    if (N <= 0 || d <= 0 || bit_width < 1 || bit_width > 4) return false;
+    if (!pit_data || !indices || !centroids || !out_data) return false;
 
     auto& st = metal_state();
     if (!st.init()) return false;
@@ -194,7 +214,7 @@ bool turboquant_metal_batch_dequantize(
 
     const size_t pit_bytes  = static_cast<size_t>(d) * d * sizeof(float);
     const size_t idx_bytes  = static_cast<size_t>(N) * d * sizeof(uint8_t);
-    const int    k          = 1 << bit_width;
+    const uint32_t k        = 1u << bit_width;
     const size_t cent_bytes = static_cast<size_t>(k) * sizeof(float);
     const size_t out_bytes  = static_cast<size_t>(N) * d * sizeof(float);
 
@@ -214,15 +234,22 @@ bool turboquant_metal_batch_dequantize(
     params.N              = static_cast<uint32_t>(N);
     params.d              = static_cast<uint32_t>(d);
     params.bit_width      = static_cast<uint32_t>(bit_width);
-    params.num_boundaries = static_cast<uint32_t>(k - 1);
-    params.num_centroids  = static_cast<uint32_t>(k);
+    params.num_boundaries = k - 1u;
+    params.num_centroids  = k;
 
     id<MTLBuffer> buf_params = [dev newBufferWithBytes:&params
                                                  length:sizeof(TQMetalParams)
                                                 options:MTLResourceStorageModeShared];
 
+    if (!buf_pit || !buf_idx || !buf_cent || !buf_out || !buf_params) {
+        fprintf(stderr, "[TurboQuant] Failed to allocate Metal buffer(s) for dequantize\n");
+        return false;
+    }
+
     id<MTLCommandBuffer> cmd = [st.queue commandBuffer];
+    if (!cmd) return false;
     id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    if (!enc) return false;
 
     [enc setComputePipelineState:st.dequant_pso];
     [enc setBuffer:buf_pit    offset:0 atIndex:0];
@@ -246,8 +273,9 @@ bool turboquant_metal_batch_dequantize(
     [cmd commit];
     [cmd waitUntilCompleted];
 
-    if (cmd.status == MTLCommandBufferStatusError) {
-        fprintf(stderr, "[TurboQuant] dequant Metal command buffer error: %s\n",
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        fprintf(stderr, "[TurboQuant] dequant Metal command buffer error (status=%lu): %s\n",
+                (unsigned long)cmd.status,
                 cmd.error ? [[cmd.error localizedDescription] UTF8String] : "unknown");
         return false;
     }

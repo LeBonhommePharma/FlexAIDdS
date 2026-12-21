@@ -80,6 +80,7 @@ class FastOPTICS
         void 		output_OPTICS(char* end_strfile, char* tmp_end_strfile);
         void 		output_3d_OPTICS_ordering(char* end_strfile, char* tmp_end_strfile);
 		float 		compute_distance(std::pair< chromosome*,std::vector<float> > &, std::pair< chromosome*,std::vector<float> > &);
+		float 		compute_distance_idx(int idx_a, int idx_b);
 		float 		compute_vect_distance(std::vector<float> a, std::vector<float> b);
 		int 		get_minPoints();
 

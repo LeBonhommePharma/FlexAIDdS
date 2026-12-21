@@ -14,8 +14,11 @@
 #include <gtest/gtest.h>
 
 #include "AsyncPipeline.h"
+#include "FOPTICS.h"
+#include "MetalRMSDBridge.h"
 #include "ReferenceEntropy.h"
 #include "ThermodynamicEngine.h"
+#include "TurboQuantMetalBridge.h"
 #include "Vcontacts.h"
 #include "VoronoiCFBatch.h"
 #include "flexaid.h"
@@ -212,3 +215,175 @@ TEST(Wave0SafetyScience, AsyncPipelineRepeatedStartStopDoesNotDeadlock) {
     }
     SUCCEED();
 }
+
+// ── 7. FastOPTICS::compute_distance_idx O(1) & bounds safety ───────────────
+
+TEST(Wave0SafetyScience, FastOpticsComputeDistanceIdxMatchesEuclideanAndGuardsBounds) {
+    FA_Global FA{};
+    GB_Global GB{};
+    VC_Global VC{};
+
+    FA.temperature = 300;
+    FA.num_het_atm = 1;
+    FA.nors = 1;
+    FA.use_tqnn = false;
+    FA.multi_model = 0;
+    FA.n_models = 1;
+
+    optmap map_par[1] = {{-1, 1, 0}};
+    double opt_par[1] = {0.0};
+    int mov0[1] = {1};
+    FA.map_par = map_par;
+    FA.opt_par = opt_par;
+    FA.nmov[0] = 1;
+    FA.mov[0] = mov0;
+
+    GB.num_genes = 1;
+
+    atom atoms[2];
+    std::memset(atoms, 0, sizeof(atoms));
+    atoms[1].ofres = 0;
+    atoms[1].rec[0] = 0;
+    atoms[1].rec[1] = 0;
+    atoms[1].rec[2] = 0;
+
+    int fatm[1] = {1};
+    int latm[1] = {1};
+    resid residue[1];
+    std::memset(residue, 0, sizeof(residue));
+    residue[0].rot = 0;
+    residue[0].fatm = fatm;
+    residue[0].latm = latm;
+
+    gridpoint grid[3];
+    std::memset(grid, 0, sizeof(grid));
+    grid[0].dis = 1.0f; grid[0].ang = 0.0f; grid[0].dih = 0.0f;
+    grid[1].dis = 4.0f; grid[1].ang = 0.0f; grid[1].dih = 0.0f;
+    grid[2].dis = 9.0f; grid[2].ang = 0.0f; grid[2].dih = 0.0f;
+
+    gene g0[1] = {{0, 0.0}};
+    gene g1[1] = {{1, 1.0}};
+    gene g2[1] = {{2, 2.0}};
+    chromosome chroms[3];
+    std::memset(chroms, 0, sizeof(chroms));
+    chroms[0].genes = g0;
+    chroms[1].genes = g1;
+    chroms[2].genes = g2;
+
+    genlim glim[1];
+    std::memset(glim, 0, sizeof(glim));
+
+    BindingPopulation pop(&FA, &GB, &VC, chroms, glim, atoms, residue, grid, 3);
+    FastOPTICS foptics(&FA, &GB, &VC, chroms, glim, atoms, residue, grid, 3, pop, 2);
+
+    // Distance along fixed ray (ang=0, dih=0) equals |dis_a - dis_b|
+    EXPECT_NEAR(foptics.compute_distance_idx(0, 0), 0.0f, 1e-5f);
+    EXPECT_NEAR(foptics.compute_distance_idx(0, 1), 3.0f, 1e-4f);
+    EXPECT_NEAR(foptics.compute_distance_idx(1, 0), 3.0f, 1e-4f);
+    EXPECT_NEAR(foptics.compute_distance_idx(0, 2), 8.0f, 1e-4f);
+    EXPECT_NEAR(foptics.compute_distance_idx(1, 2), 5.0f, 1e-4f);
+
+    // Out-of-bounds indices must return 0.0f safely without crashing
+    EXPECT_FLOAT_EQ(foptics.compute_distance_idx(-1, 0), 0.0f);
+    EXPECT_FLOAT_EQ(foptics.compute_distance_idx(0, -1), 0.0f);
+    EXPECT_FLOAT_EQ(foptics.compute_distance_idx(3, 0), 0.0f);
+    EXPECT_FLOAT_EQ(foptics.compute_distance_idx(0, 999), 0.0f);
+}
+
+#ifdef FLEXAIDS_USE_METAL
+
+// ── 8. MetalRMSDBridge GPU-vs-CPU parity & edge-case safety ────────────────
+
+TEST(Wave0SafetyScience, MetalRMSDPairwiseMatchesHandComputedCPU) {
+    constexpr int kNConf = 5;
+    constexpr int kNAtoms = 12;
+    constexpr int kStride = kNAtoms * 3;
+
+    std::vector<float> coords(kNConf * kStride);
+    for (int i = 0; i < kNConf; ++i) {
+        for (int a = 0; a < kNAtoms; ++a) {
+            coords[i * kStride + a * 3 + 0] = static_cast<float>(i * 1.5 + a * 0.25);
+            coords[i * kStride + a * 3 + 1] = static_cast<float>(std::sin(i + a * 0.3));
+            coords[i * kStride + a * 3 + 2] = static_cast<float>(std::cos(i * 0.7 - a * 0.2));
+        }
+    }
+
+    // Hand-computed reference pairwise RMSD
+    std::vector<float> ref(kNConf * kNConf, 0.0f);
+    for (int i = 0; i < kNConf; ++i) {
+        for (int j = i + 1; j < kNConf; ++j) {
+            double sum_sq = 0.0;
+            for (int k = 0; k < kStride; ++k) {
+                double d = static_cast<double>(coords[i * kStride + k]) -
+                           static_cast<double>(coords[j * kStride + k]);
+                sum_sq += d * d;
+            }
+            float rmsd = static_cast<float>(std::sqrt(sum_sq / kNAtoms));
+            ref[i * kNConf + j] = rmsd;
+            ref[j * kNConf + i] = rmsd;
+        }
+    }
+
+    std::vector<float> got;
+    const bool used_gpu = metal_rmsd::compute_pairwise_rmsd_metal(
+        coords.data(), kNConf, kNAtoms, got);
+    if (metal_rmsd::is_metal_rmsd_available()) {
+        EXPECT_TRUE(used_gpu);
+    }
+    ASSERT_EQ(got.size(), static_cast<size_t>(kNConf * kNConf));
+    for (int i = 0; i < kNConf; ++i) {
+        EXPECT_FLOAT_EQ(got[i * kNConf + i], 0.0f);
+        for (int j = 0; j < kNConf; ++j) {
+            EXPECT_NEAR(got[i * kNConf + j], ref[i * kNConf + j], 1e-4f)
+                << "Mismatch at (" << i << ", " << j << ")";
+        }
+    }
+}
+
+TEST(Wave0SafetyScience, MetalRMSDEdgeCasesAreSafe) {
+    std::vector<float> dist;
+    const float dummy_coords[12] = {0.0f};
+
+    // n_atoms <= 0 must not divide by zero or produce NaN/Inf
+    EXPECT_FALSE(metal_rmsd::compute_pairwise_rmsd_metal(dummy_coords, 4, 0, dist));
+    ASSERT_EQ(dist.size(), 16u);
+    for (float v : dist) EXPECT_FLOAT_EQ(v, 0.0f);
+
+    EXPECT_FALSE(metal_rmsd::compute_pairwise_rmsd_metal(dummy_coords, 3, -5, dist));
+    ASSERT_EQ(dist.size(), 9u);
+    for (float v : dist) EXPECT_FLOAT_EQ(v, 0.0f);
+
+    // Null coords with n_conf > 1 && n_atoms > 0 must fail safely
+    EXPECT_FALSE(metal_rmsd::compute_pairwise_rmsd_metal(nullptr, 3, 2, dist));
+    ASSERT_EQ(dist.size(), 9u);
+    for (float v : dist) EXPECT_FLOAT_EQ(v, 0.0f);
+
+    // n_conf == 0 clears output
+    dist.assign(4, 1.0f);
+    EXPECT_TRUE(metal_rmsd::compute_pairwise_rmsd_metal(nullptr, 0, 0, dist));
+    EXPECT_TRUE(dist.empty());
+}
+
+// ── 9. TurboQuantMetalBridge invalid bit_width rejection ───────────────────
+
+TEST(Wave0SafetyScience, TurboQuantMetalRejectsInvalidBitWidth) {
+    const float pi[4] = {1, 0, 0, 1};
+    const float vec[2] = {1.0f, 0.0f};
+    const float bd[1] = {0.0f};
+    const float cent[2] = {-1.0f, 1.0f};
+    uint8_t idx[2] = {0, 0};
+    float norms[1] = {0.0f};
+    float out[2] = {0.0f, 0.0f};
+
+    for (int bad_bw : {0, -1, 32}) {
+        EXPECT_FALSE(turboquant_metal_batch_quantize(
+            pi, vec, idx, norms, bd, 1, 1, 2, bad_bw));
+        EXPECT_FALSE(turboquant_metal_batch_dequantize(
+            pi, idx, cent, out, 1, 2, bad_bw));
+    }
+    // dequantize kernel only has tg_centroids[16] (bit_width <= 4)
+    EXPECT_FALSE(turboquant_metal_batch_dequantize(
+        pi, idx, cent, out, 1, 2, 5));
+}
+
+#endif // FLEXAIDS_USE_METAL
