@@ -2,6 +2,8 @@
 #include "GaPopulationReceipt.h"
 #include "GaChromosomeStorage.h"
 #include "GaUniqueness.h"
+#include "GaSearchGuard.h"
+#include <optional>
 #include "GaEliteBuffer.h"
 #include "GaEvaluationPolicy.h"
 #include "Vcontacts.h"
@@ -344,6 +346,9 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	if (GB->entropy_check_interval <= 0) {
 		GB->entropy_check_interval = GA_DEFAULT_ENTROPY_CHECK_INTERVAL;
 	}
+	if (GB->entropy_window < 2) GB->entropy_window = GA_DEFAULT_ENTROPY_WINDOW;
+	if (GB->diversity_check_interval <= 0)
+		GB->diversity_check_interval = GA_DEFAULT_ENTROPY_CHECK_INTERVAL;
 	unsigned int tt;
 	if (GB->seed == 0) {
 		if (flexaids_rng::has_master_seed()) {
@@ -485,8 +490,8 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	// Entropy convergence tracking
 	std::vector<double> entropy_history;
 	bool entropy_converged = false;
-	if (GB->entropy_convergence) {
-		entropy_history.reserve(GB->max_generations / GB->entropy_check_interval + 1);
+	if (!proto.no_sec && !proto.sec_guard && GB->entropy_convergence) {
+		entropy_history.reserve(static_cast<size_t>(GB->max_generations) / GB->entropy_check_interval + 1);
 	}
 
 	////////////////////////////////
@@ -506,22 +511,20 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	// SMFREE/entropy termination paths above (no sec_may_terminate gate) so it
 	// works for the classic CF-only fast-docking mode. Purely a wall-clock lever;
 	// ranking/poses are unchanged when the flag is unset.
-	int    ag_patience   = 0;       // 0 = disabled
+	const int ag_patience = proto.effective_adaptive_generations();
 	double ag_eps        = 1.0;     // kcal/mol improvement threshold (best-CF)
 	double ag_prev_best  = 1e30;    // best CF observed at previous check
 	int    ag_plateau    = 0;       // consecutive plateau generations
 	{
-		const char* ag_e = std::getenv("FLEXAIDDS_ADAPTIVE_GENERATIONS");
-		if (ag_e && *ag_e) {
-			ag_patience = std::atoi(ag_e);
-			if (ag_patience < 0) ag_patience = 0;
-		}
+		if (proto.no_sec && proto.adaptive_generations > 0)
+			fprintf(stderr, "[SEC] NO_SEC overrides adaptive patience=%d.\n",
+			        proto.adaptive_generations);
 		const char* ag_eps_e = std::getenv("FLEXAIDDS_ADAPTIVE_EPS");
 		if (ag_eps_e && *ag_eps_e) {
 			const double v = std::atof(ag_eps_e);
 			if (v > 0.0) ag_eps = v;
 		}
-		if (ag_patience > 0) {
+		if (!proto.sec_guard && ag_patience > 0) {
 			printf("[P5-ADAPTIVE-GEN] adaptive generations ON: patience=%d gens, "
 			       "eps=%.4f kcal/mol (best-CF plateau early stop)\n",
 			       ag_patience, ag_eps);
@@ -540,23 +543,36 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	int  h_plateau_head   = 0;
 	int  h_plateau_filled = 0;
 
-	// ── P8: dual SEC termination gate (energy + gene-space joint convergence) ──
-	// The Shannon-Entropy-Collapse (SEC) checks below detect collapse of the
-	// *energy* histogram.  But an energy plateau can coexist with a population
-	// that is still spread across multiple distinct binding-mode hypotheses in
-	// *gene* space — terminating then throws away diversity that better cluster
-	// selection (or further search) could still exploit.  When diversity
-	// monitoring is enabled we therefore require JOINT collapse: an energy SEC
-	// trigger only terminates if gene-space allele entropy has *also* collapsed
-	// below diversity_collapse_threshold.  With monitoring off, behaviour is
-	// unchanged (energy SEC alone terminates).
+	// All checks before reproduction observe the same population. Neither
+	// re-binning CF nor recomputing gene histograms can add information.
+	auto population_cf = [&]() {
+		std::vector<double> values(GB->num_chrom);
+		for (int c = 0; c < GB->num_chrom; ++c) values[c] = (*chrom)[c].evalue;
+		return values;
+	};
+	std::optional<flexaids::GaSearchGuard> guard;
+	if (proto.sec_guard) {
+		guard.emplace(population_cf(), GB->entropy_window, GB->entropy_rel_threshold);
+		const auto& ref = guard->reference();
+		fprintf(stderr, "[SEC-GUARD] reference=gen0 best=%.9g worst=%.9g "
+		        "iqr=%.9g q10=%.9g q90=%.9g window=%d tolerance=%.9g "
+		        "ENTRCNVG=%d NO_SEC=%d independent_exits=disabled\n",
+		        ref.best, ref.worst, ref.iqr, ref.q10, ref.q90, GB->entropy_window,
+		        GB->entropy_rel_threshold, GB->entropy_convergence, proto.no_sec);
+	} else if (!proto.no_sec) {
+		fprintf(stderr, "[SEC] Legacy plateau can stop without spread contraction. "
+		        "FLEXAIDDS_SEC_GUARD=1 requires contraction and full-window stability.\n");
+	}
+	std::optional<ga_diversity::DiversityMetrics> diversity;
+	auto current_diversity = [&]() -> const ga_diversity::DiversityMetrics& {
+		if (!diversity) diversity = ga_diversity::compute_diversity(
+		    *chrom, GB->num_chrom, GB->num_genes, *gene_lim,
+		    GB->diversity_collapse_threshold);
+		return *diversity;
+	};
 	auto sec_may_terminate = [&](int gen) -> bool {
-		// SEC min-gen guard reverted (v29 ablation: early SEC collapse in oracle mode
-		// is correct convergence behaviour, not premature death — gate was net harmful).
-		if (!GB->diversity_monitoring) return true;  // gate disabled → legacy behaviour
-		auto dm = ga_diversity::compute_diversity(
-			*chrom, GB->num_chrom, GB->num_genes, *gene_lim,
-			GB->diversity_collapse_threshold);
+		if (!GB->diversity_monitoring) return true;
+		const auto& dm = current_diversity();
 		if (!dm.collapse_detected) {
 			printf("SEC fired at gen %d but gene-space still diverse "
 			       "(allele_H=%.3f >= %.3f, min_gene_H=%.3f) — deferring termination\n",
@@ -698,6 +714,9 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	// ── Per-generation timing (bench) ──
 	double _sum_gen_ms = 0.0;
 	int    _n_gen_timed = 0;
+	const auto search_start = std::chrono::steady_clock::now();
+	const auto search_evals_start = flexaids_eval_count();
+	const char* stop_reason = "max_generations";
 	for(i=0;i<GB->max_generations;i++)
 	{
 		///////////////////////////////////////////////////
@@ -711,6 +730,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		}
 
 		auto _t0_gen = std::chrono::steady_clock::now();
+		diversity.reset();
 
 		////////////////////////////////
 
@@ -729,6 +749,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 
 			//printf("Partionning grid...(%d)\n",FA->popszpartition);
 			partition_grid(FA,(*chrom),(*gene_lim),atoms,residue,cleftgrid,popszpartition,1);
+			if (guard) guard->reset_history();
 
 			if(FA->output_range){
 #ifdef _WIN32
@@ -848,13 +869,14 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 						       i+1, stagnation_count, _cur);
 						GB->mut_rate = std::min(0.25, GB->mut_rate * 3.0);
 						stagnation_count = 0;
-					} else if (sec_may_terminate(i + 1)) {
+					} else if (!proto.sec_guard && sec_may_terminate(i + 1)) {
 						// Joint condition: CF stagnant AND gene space collapsed.
 						// If allele_H is still high (e.g. 0.863 for 1GPK-class targets
 						// under SMFREE+drift), sec_may_terminate defers -> keep running.
 						printf("GA terminated: CF stagnant for %d gens (best_CF=%.4f) "
 						       "with gene-space collapsed\n", stagnation_count, _cur);
 						ga_stagnant = true;
+						stop_reason = "stagnation";
 						break;
 					}
 					// CF stagnant but gene space diverse -> continue search
@@ -870,7 +892,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		// (FLEXAIDDS_ADAPTIVE_GENERATIONS); when disabled this is a single
 		// predictable branch and behavior is identical to legacy. Uses the
 		// elitism-guaranteed best chromosome (*chrom)[0].evalue (CF, lower=better).
-		if (ag_patience > 0 && i > 0) {
+		if (!proto.sec_guard && ag_patience > 0 && i > 0) {
 			const double ag_cur = (*chrom)[0].evalue;
 			if ((ag_prev_best - ag_cur) < ag_eps) {
 				if (++ag_plateau >= ag_patience) {
@@ -878,6 +900,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 					       "gens (best_CF=%.4f) at gen %d — early stop "
 					       "(max_generations=%d)\n",
 					       ag_plateau, ag_cur, i + 1, GB->max_generations);
+					stop_reason = "adaptive_plateau";
 					break;
 				}
 			} else {
@@ -887,18 +910,36 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		}
 		// ── [P5-ADAPTIVE-GEN] Best-CF plateau early stop (END) ──────────────
 
-		// ── Always-on H plateau early exit ─────────────────────────────────
-		// Every entropy_check_interval generations, sample H of the current
-		// population and push into a 20-slot ring buffer.  If the absolute
-		// difference between the newest and oldest slot < kHPlateauEps nats,
-		// the distribution has stopped collapsing → write best pose and stop.
-		if (!no_sec && !entropy_converged && !ga_stagnant &&
-		    ((i + 1) % GB->entropy_check_interval == 0)) {
-			std::vector<double> _hp_energies(GB->num_chrom);
-			for (int _c = 0; _c < GB->num_chrom; ++_c)
-				_hp_energies[_c] = (*chrom)[_c].evalue;
-			const double H_now = shannon_thermo::compute_shannon_entropy(
-				_hp_energies, shannon_thermo::DEFAULT_HIST_BINS);
+		const bool check_sec = (i + 1) % GB->entropy_check_interval == 0;
+		if (guard && check_sec) {
+			const auto& dm = current_diversity();
+			const double threshold = GB->diversity_collapse_threshold > 0
+			    ? GB->diversity_collapse_threshold : 0.3;
+			const bool collapsed = guard->observe(population_cf(), dm.max_gene_entropy, threshold);
+			const bool would_stop = GB->entropy_convergence && collapsed;
+			const auto& sample = guard->last();
+			const auto elapsed = std::chrono::duration<double>(
+			    std::chrono::steady_clock::now() - search_start).count();
+			fprintf(stderr, "[SEC-CHECK] completed_generations=%d valid=%d H_nats=%.9g "
+			        "fixed_H_nats=%.9g effective_bins=%.9g fixed_occupied_bins=%d "
+			        "best_CF=%.9g worst_CF=%.9g q10=%.9g q90=%.9g iqr=%.9g "
+			        "gene_H_mean=%.9g gene_H_max=%.9g rescues=%d elapsed_s=%.6f "
+			        "eval_calls=%llu would_stop=%d NO_SEC=%d\n",
+			        i, sample.valid, sample.adaptive_h, sample.fixed_h,
+			        std::exp(sample.fixed_h), sample.occupied_bins, sample.best, sample.worst,
+			        sample.q10, sample.q90, sample.iqr, dm.allele_entropy, dm.max_gene_entropy,
+			        GB->catastrophic_mutation_count, elapsed,
+			        flexaids_eval_count() - search_evals_start, would_stop, no_sec);
+			if (!no_sec && would_stop) {
+				stop_reason = "entropy_guard";
+				entropy_converged = true;
+				break;
+			}
+		}
+
+		// Exact legacy exit order and thresholds, with one shared histogram.
+		if (!guard && !no_sec && check_sec) {
+			const double H_now = shannon_thermo::compute_shannon_entropy(population_cf());
 			h_plateau_ring[h_plateau_head] = H_now;
 			h_plateau_head = (h_plateau_head + 1) % kHPlateauWindow;
 			if (h_plateau_filled < kHPlateauWindow) ++h_plateau_filled;
@@ -909,74 +950,47 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 					printf("Early exit at gen %d: H plateau < %.4f "
 					       "(H_now=%.6f nats, delta=%.6f nats)\n",
 					       i + 1, kHPlateauEps, H_now, delta);
+					stop_reason = "entropy_ring";
 					entropy_converged = true;
 					break;
 				}
 			}
-		}
+			if (GB->entropy_convergence) {
+				const double H = H_now;
+				entropy_history.push_back(H);
 
-		// Entropy convergence check (opt-in via ENTRCNVG config keyword)
-		if (!no_sec && GB->entropy_convergence &&
-		    ((i + 1) % GB->entropy_check_interval == 0)) {
-			std::vector<double> pop_energies(GB->num_chrom);
-			for (int c = 0; c < GB->num_chrom; ++c) {
-				pop_energies[c] = (*chrom)[c].evalue;
-			}
-			double H = shannon_thermo::compute_shannon_entropy(
-				pop_energies, shannon_thermo::DEFAULT_HIST_BINS);
-			entropy_history.push_back(H);
-
-			if (H <= shannon_thermo::kHSC_soft_nats && sec_may_terminate(i + 1)) {
-				printf("Entropy collapse convergence at generation %d "
-				       "(H=%.4f nats <= %.4f nats / %.1f bits)\n",
-				       i + 1, H,
-				       shannon_thermo::kHSC_soft_nats,
-				       shannon_thermo::kHSC_soft_bits);
-				entropy_converged = true;
-				break;
-			}
-
-			if (shannon_thermo::detect_entropy_plateau(
-			        entropy_history, GB->entropy_window,
-			        GB->entropy_rel_threshold) && sec_may_terminate(i + 1)) {
-				printf("Entropy convergence at generation %d "
-				       "(H=%.4f nats, stable for %d checks)\n",
-				       i + 1, H, GB->entropy_window);
-				entropy_converged = true;
-				break;
-			}
-
-			// Hard-zone variance plateau: H < ln2 AND σ² < (0.005 nats)²
-			// Once in the collapsed zone, tiny variance confirms convergence.
-			if (H < shannon_thermo::kHSC_hard_nats &&
-			    static_cast<int>(entropy_history.size()) >= 20) {
-				constexpr int    kHardWindow = 20;
-				constexpr double kPlateauVarThresh = 0.005 * 0.005; // nats²
-				const size_t h_start = entropy_history.size() - kHardWindow;
-				double h_sum = 0.0, h_sum2 = 0.0;
-				for (size_t k = h_start; k < entropy_history.size(); ++k) {
-					h_sum  += entropy_history[k];
-					h_sum2 += entropy_history[k] * entropy_history[k];
-				}
-				const double h_mean = h_sum / kHardWindow;
-				const double h_var  = h_sum2 / kHardWindow - h_mean * h_mean;
-				if (h_var < kPlateauVarThresh && sec_may_terminate(i + 1)) {
-					printf("Shannon entropy converged at generation %d "
-					       "(H=%.4f < %.4f nats, var=%.6f nats²) — early stop\n",
-					       i + 1, H, shannon_thermo::kHSC_hard_nats, h_var);
+				if (H <= shannon_thermo::kHSC_soft_nats && sec_may_terminate(i + 1)) {
+					printf("Entropy collapse convergence at generation %d "
+					       "(H=%.4f nats <= %.4f nats / %.1f bits)\n",
+					       i + 1, H,
+					       shannon_thermo::kHSC_soft_nats,
+					       shannon_thermo::kHSC_soft_bits);
+					stop_reason = "entropy_soft";
 					entropy_converged = true;
 					break;
 				}
+
+				if (shannon_thermo::detect_entropy_plateau(
+				        entropy_history, GB->entropy_window,
+				        GB->entropy_rel_threshold) && sec_may_terminate(i + 1)) {
+					printf("Entropy convergence at generation %d "
+					       "(H=%.4f nats, stable for %d checks)\n",
+					       i + 1, H, GB->entropy_window);
+					stop_reason = "entropy_plateau";
+					entropy_converged = true;
+					break;
+				}
+				// H < ln(2) already meets the soft test above, with the same
+				// cached allele veto. The old hard-zone branch was unreachable.
 			}
 		}
 
 		// Diversity monitoring: detect and mitigate premature entropy collapse
 		if (GB->diversity_monitoring &&
 		    ((i + 1) % GB->diversity_check_interval == 0)) {
-			auto dm = ga_diversity::compute_diversity(
-				*chrom, GB->num_chrom, GB->num_genes, *gene_lim,
-				GB->diversity_collapse_threshold);
+			const auto& dm = current_diversity();
 			if (dm.collapse_detected && (i + 1) < GB->max_generations / 2) {
+				if (guard) guard->reset_history();
 				// Only trigger catastrophic mutation in the first half of generations
 				if (flexaids::new_search::basin_reinject_enabled()) {
 					// B: basin-aware reinject — re-randomize worst fraction until

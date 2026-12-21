@@ -11,6 +11,8 @@
 #include "../LIB/gaboom.h"
 #include "../LIB/GaChromosomeStorage.h"
 #include "../LIB/GaUniqueness.h"
+#include "../LIB/GaSearchGuard.h"
+#include "../LIB/ga_diversity.h"
 #include "../LIB/GaEliteBuffer.h"
 #include "../LIB/GaEvaluationPolicy.h"
 #include "../LIB/GaPopulationReceipt.h"
@@ -466,6 +468,63 @@ TEST(GaEvaluation, DeterministicGenerationZeroUsesOneActualWorkerAndStableScores
     omp_set_num_threads(previous_threads);
     omp_set_dynamic(previous_dynamic);
 #endif
+}
+
+TEST(GaSearchGuard, WideningFullHistogramAndOneDiverseGeneCannotStop) {
+    std::vector<double> initial(1000);
+    ChromArray population(1000, 4);
+    genlim limits[4]{};
+    for (auto& limit : limits) limit.max = 19;
+    for (int i = 0; i < 1000; ++i) {
+        initial[i] = i % 20;
+        for (int g = 0; g < 4; ++g)
+            population.data()[i].genes[g].to_ic = g == 0 ? i % 20 : 0;
+    }
+    auto dm = ga_diversity::compute_diversity(population.data(), 1000, 4, limits, 0.3);
+    EXPECT_NEAR(dm.allele_entropy, 0.25, 1e-12);
+    EXPECT_NEAR(dm.max_gene_entropy, 1, 1e-12);
+    EXPECT_TRUE(dm.collapse_detected); // original mean-only gate
+    flexaids::GaSearchGuard guard(initial, 5, 0.01);
+    std::vector<double> legacy;
+    for (int scale = 1; scale <= 5; ++scale) {
+        auto current = initial;
+        for (double& v : current) v *= scale;
+        EXPECT_FALSE(guard.observe(current, 0.0, 0.3));
+        EXPECT_NEAR(guard.last().adaptive_h, std::log(20.0), 1e-12);
+        legacy.push_back(guard.last().adaptive_h);
+    }
+    EXPECT_TRUE(shannon_thermo::detect_entropy_plateau(legacy, 5, 0.01));
+    EXPECT_DOUBLE_EQ(guard.last().span(), 95.0);
+    for (int i = 0; i < 6; ++i)
+        EXPECT_FALSE(guard.observe({0,0,0,0}, dm.max_gene_entropy, 0.3));
+}
+
+TEST(GaSearchGuard, DilationAndEndpointAgreementDoNotEstablishStability) {
+    flexaids::GaSearchGuard guard({0,0,0,100,100,100}, 5, 0.01);
+    for (double width : {2., 3., 4., 3., 2.})
+        EXPECT_FALSE(guard.observe({0,0,0,width,width,width}, 0, 0.3));
+    guard.reset_history();
+    for (double width : {1., 1.1, 1.2, 1.3, 1.4})
+        EXPECT_FALSE(guard.observe({0,0,0,width,width,width}, 0, 0.3));
+    guard.reset_history();
+    for (int i = 0; i < 5; ++i)
+        EXPECT_EQ(guard.observe({0,0,0,2,2,2}, 0, 0.3), i == 4);
+    EXPECT_NEAR(guard.last().fixed_h, 0, 1e-12);
+    EXPECT_NEAR(guard.last().adaptive_h, std::log(2.0), 1e-12);
+    EXPECT_FALSE(guard.observe({0,0,0,100,100,100}, 0, 0.3));
+}
+
+TEST(GaSearchGuard, RequiresUninterruptedFiniteChecksAndHandlesZeroSpread) {
+    flexaids::GaSearchGuard guard({1,1,1}, 2, 0.01);
+    EXPECT_FALSE(guard.observe({1,1,1}, 0, 0.3));
+    EXPECT_FALSE(guard.observe({1,1,std::numeric_limits<double>::quiet_NaN()}, 0, 0.3));
+    EXPECT_FALSE(guard.last().valid);
+    EXPECT_FALSE(guard.observe({1,1,1}, 0, 0.3));
+    EXPECT_TRUE(guard.observe({1,1,1}, 0, 0.3));
+    guard.reset_history();
+    EXPECT_FALSE(guard.observe({1,1,1}, 0, 0.3));
+    EXPECT_FALSE(guard.observe({1,1,2}, 0, 0.3));
+    EXPECT_FALSE(guard.observe({}, 0, 0.3));
 }
 
 class GaReproduction : public ::testing::Test {

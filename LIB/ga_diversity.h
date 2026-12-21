@@ -22,9 +22,10 @@
 namespace ga_diversity {
 
 struct DiversityMetrics {
-    double allele_entropy;     // mean Shannon entropy across all genes (nats)
-    double min_gene_entropy;   // worst-case single gene entropy (nats)
+    double allele_entropy;     // mean normalized allele entropy (dimensionless)
+    double min_gene_entropy;   // minimum normalized allele entropy
     bool   collapse_detected;  // true if allele_entropy < threshold
+    double max_gene_entropy;   // maximum normalized allele entropy
 };
 
 // Compute the Shannon entropy of allele frequency distributions across all
@@ -41,8 +42,8 @@ inline DiversityMetrics compute_diversity(
     double collapse_threshold,
     int n_bins = 20)
 {
-    DiversityMetrics result = { 0.0, 1e30, false };
-    if (num_chrom <= 0 || num_genes <= 0) {
+    DiversityMetrics result = { 0.0, 1e30, false, 0.0 };
+    if (num_chrom <= 0 || num_genes <= 0 || n_bins < 2) {
         result.collapse_detected = true;
         return result;
     }
@@ -50,6 +51,7 @@ inline DiversityMetrics compute_diversity(
     double total_entropy = 0.0;
     double max_possible = std::log(static_cast<double>(n_bins)); // max entropy
 
+    std::vector<int> counts(n_bins);
     for (int g = 0; g < num_genes; ++g) {
         double gmin = gene_lim[g].min;
         double gmax = gene_lim[g].max;
@@ -57,12 +59,14 @@ inline DiversityMetrics compute_diversity(
         if (range <= 0.0) range = 1.0; // degenerate gene
 
         // Bin the allele values
-        std::vector<int> counts(n_bins, 0);
+        std::fill(counts.begin(), counts.end(), 0);
         for (int c = 0; c < num_chrom; ++c) {
             double val = pop[c].genes[g].to_ic;
-            int bin = static_cast<int>((val - gmin) / range * n_bins);
-            if (bin < 0) bin = 0;
-            if (bin >= n_bins) bin = n_bins - 1;
+            const double position = (val - gmin) / range;
+            if (!std::isfinite(position))
+                return {1.0, 1.0, false, 1.0};
+            const int bin = position <= 0 ? 0 : position >= 1 ? n_bins - 1
+                : static_cast<int>(position * n_bins);
             counts[bin]++;
         }
 
@@ -79,6 +83,7 @@ inline DiversityMetrics compute_diversity(
         // Normalize to [0, 1]
         double H_norm = (max_possible > 0.0) ? H / max_possible : 0.0;
         total_entropy += H_norm;
+        result.max_gene_entropy = std::max(result.max_gene_entropy, H_norm);
         if (H_norm < result.min_gene_entropy)
             result.min_gene_entropy = H_norm;
     }
