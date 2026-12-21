@@ -2,6 +2,7 @@
 #include "fileio.h"
 
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 
 namespace {
@@ -104,6 +105,21 @@ static int standard_polymer_residue(const char rnam[4])
  * residues, the initial and final atom of each residue and hetero group
  *****************************************************************************/
 void read_coor(FA_Global* FA,atom** atoms,resid** residue,char line[], char res_numold[]){
+	if (!FA || !atoms || !(*atoms) || !residue || !(*residue) || !FA->num_atm || !line || !res_numold) {
+		return;
+	}
+
+	std::size_t line_len = std::strlen(line);
+	while (line_len > 0 && (line[line_len - 1] == '\n' || line[line_len - 1] == '\r')) {
+		--line_len;
+	}
+	// Columns 0..53 hold record name (0..5), serial (6..10), atom name (12..15),
+	// altLoc (16), resname (17..19), chain (21), resnum (22..25), ins (26), and x/y/z (30..53).
+	if (line_len < 54) {
+		fprintf(stderr, "WARNING: skipping short PDB coordinate line (length %zu < 54).\n", line_len);
+		return;
+	}
+
 	char  name[7];             /* 6 letter code of field name on PDB file, e.g. HETATM */
 	char  coor_char[10];        /* string used to read the coordinates */
 	char  num_char[6];         /* string to read the atom number field */
@@ -128,6 +144,17 @@ void read_coor(FA_Global* FA,atom** atoms,resid** residue,char line[], char res_
 	atm_typ[4]='\0';
 
 	if(line[16]==' ' || line[16]=='A'){
+		for(j=0;j<=4;j++){num_char[j]=line[j+6];}
+		num_char[5]='\0';
+		int atom_serial = 0;
+		if(sscanf(num_char,"%d",&atom_serial) != 1 ||
+		   atom_serial < 0 || atom_serial >= MAX_ATOM_NUMBER){
+			fprintf(stderr,
+			        "WARNING: skipping PDB atom line with invalid or out-of-range serial '%s'.\n",
+			        num_char);
+			return;
+		}
+
 		FA->atm_cnt++;
     
 		if(FA->atm_cnt==FA->MIN_NUM_ATOM){
@@ -187,7 +214,6 @@ void read_coor(FA_Global* FA,atom** atoms,resid** residue,char line[], char res_
 				sizeof((*atoms)[FA->atm_cnt].element) - 1] = '\0';
 
 			char type_field[3] = {'\0', '\0', '\0'};
-			const std::size_t line_len = std::strlen(line);
 			if (line_len > 76) type_field[0] = line[76];
 			if (line_len > 77) type_field[1] = line[77];
 			int type = std::atoi(type_field);
@@ -201,22 +227,25 @@ void read_coor(FA_Global* FA,atom** atoms,resid** residue,char line[], char res_
 					canonical_vct_type_for_element(element, FA->ntypes);
 			}
 		
-		for(j=0;j<=4;j++){num_char[j]=line[j+6];}
-		num_char[5]='\0';
-		sscanf(num_char,"%d",&i);
-    
-		(*atoms)[FA->atm_cnt].number=i;
+		(*atoms)[FA->atm_cnt].number = atom_serial;
 
 		/* maps the PDB num into the internal counter */
-		FA->num_atm[i]=FA->atm_cnt;
+		FA->num_atm[atom_serial] = FA->atm_cnt;
 
 		for (j=0;j<=2;j++){
 			for(i=0;i<=7;i++){
 				coor_char[i]=line[30+i+j*8];
 			}
 			coor_char[8]='\0';
-			sscanf(coor_char,"%f",&(*atoms)[FA->atm_cnt].coor[j]);
-			sscanf(coor_char,"%f",&(*atoms)[FA->atm_cnt].coor_ori[j]);
+			float coord = 0.0f;
+			if(sscanf(coor_char,"%f",&coord) != 1){
+				fprintf(stderr,
+				        "WARNING: invalid coordinate field '%s' for atom serial %d; defaulting to 0.0.\n",
+				        coor_char, atom_serial);
+				coord = 0.0f;
+			}
+			(*atoms)[FA->atm_cnt].coor[j] = coord;
+			(*atoms)[FA->atm_cnt].coor_ori[j] = coord;
 		}
     
 		for(i=0;i<=2;i++){res_new[i]=line[i+17];}
@@ -300,8 +329,10 @@ void read_coor(FA_Global* FA,atom** atoms,resid** residue,char line[], char res_
 			(*residue)[FA->res_cnt].chn=line[21];
 			(*residue)[FA->res_cnt].ins=line[26];
       
-			strcpy((*residue)[FA->res_cnt].name,res_new);
-			strcpy(res_numold,res_num);
+			std::strncpy((*residue)[FA->res_cnt].name, res_new,
+			             sizeof((*residue)[FA->res_cnt].name) - 1);
+			(*residue)[FA->res_cnt].name[sizeof((*residue)[FA->res_cnt].name) - 1] = '\0';
+			std::memcpy(res_numold, res_num, 5);
 
 			if(strcmp(name,"ATOM  ")==0) {
 				(*residue)[FA->res_cnt].type =
@@ -310,7 +341,11 @@ void read_coor(FA_Global* FA,atom** atoms,resid** residue,char line[], char res_
 				(*residue)[FA->res_cnt].type=1;
 			}
 			
-			sscanf(res_num,"%d",&(*residue)[FA->res_cnt].number);
+			int parsed_res_num = 0;
+			if(sscanf(res_num,"%d",&parsed_res_num) != 1){
+				parsed_res_num = 0;
+			}
+			(*residue)[FA->res_cnt].number = parsed_res_num;
 
 			//printf("New residue: %d fatm[%d]=%d(%s-%s) latm[%d]=%d(%s-%s) :: %d\n", FA->res_cnt, FA->res_cnt, (*atoms)[(*residue)[FA->res_cnt].fatm[0]].number, (*residue)[FA->res_cnt].name, (*atoms)[(*residue)[FA->res_cnt].fatm[0]].name, FA->res_cnt-1, (*atoms)[(*residue)[FA->res_cnt-1].latm[0]].number, (*residue)[FA->res_cnt-1].name, (*atoms)[(*residue)[FA->res_cnt-1].latm[0]].name,(*residue)[FA->res_cnt].number);
             

@@ -33,16 +33,18 @@ int setup_direct_input(FA_Global* FA, GB_Global* GB, VC_Global* VC,
     char tmpprotname[MAX_PATH__];
 
     // ─── 1. Interaction matrix ────────────────────────────────────────
-    if (FA->dependencies_path[0] != '\0') {
-        strcpy(emat, FA->dependencies_path);
-    } else {
-        strcpy(emat, FA->base_path);
-    }
+    const char* emat_base = (FA->dependencies_path[0] != '\0')
+        ? FA->dependencies_path : FA->base_path;
 #ifdef _WIN32
-    strcat(emat, "\\MC_st0r5.2_6.dat");
+    const int emat_len = std::snprintf(emat, sizeof(emat), "%s\\MC_st0r5.2_6.dat", emat_base);
 #else
-    strcat(emat, "/MC_st0r5.2_6.dat");
+    const int emat_len = std::snprintf(emat, sizeof(emat), "%s/MC_st0r5.2_6.dat", emat_base);
 #endif
+    if (emat_len < 0 || static_cast<std::size_t>(emat_len) >= sizeof(emat)) {
+        fprintf(stderr, "ERROR: interaction matrix path too long (max %zu bytes): %s\n",
+                sizeof(emat) - 1, emat_base);
+        return 1;
+    }
     printf("interaction matrix is <%s>\n", emat);
     read_emat(FA, emat);
 
@@ -53,23 +55,18 @@ int setup_direct_input(FA_Global* FA, GB_Global* GB, VC_Global* VC,
     }
 
     // ─── 3. Type definitions ──────────────────────────────────────────
-    if (FA->dependencies_path[0] != '\0') {
-        strcpy(deftyp, FA->dependencies_path);
-    } else {
-        strcpy(deftyp, FA->base_path);
-    }
-    if (FA->is_protein) {
+    const char* deftyp_base = (FA->dependencies_path[0] != '\0')
+        ? FA->dependencies_path : FA->base_path;
+    const char* deftyp_file = FA->is_protein ? "AMINO.def" : "NUCLEOTIDES.def";
 #ifdef _WIN32
-        strcat(deftyp, "\\AMINO.def");
+    const int deftyp_len = std::snprintf(deftyp, sizeof(deftyp), "%s\\%s", deftyp_base, deftyp_file);
 #else
-        strcat(deftyp, "/AMINO.def");
+    const int deftyp_len = std::snprintf(deftyp, sizeof(deftyp), "%s/%s", deftyp_base, deftyp_file);
 #endif
-    } else {
-#ifdef _WIN32
-        strcat(deftyp, "\\NUCLEOTIDES.def");
-#else
-        strcat(deftyp, "/NUCLEOTIDES.def");
-#endif
+    if (deftyp_len < 0 || static_cast<std::size_t>(deftyp_len) >= sizeof(deftyp)) {
+        fprintf(stderr, "ERROR: type definition path too long (max %zu bytes): %s/%s\n",
+                sizeof(deftyp) - 1, deftyp_base, deftyp_file);
+        return 1;
     }
     printf("definition of types is <%s>\n", deftyp);
 
@@ -77,7 +74,13 @@ int setup_direct_input(FA_Global* FA, GB_Global* GB, VC_Global* VC,
     // modify_pdb cleans and reorders the PDB; write to a temp file.
     int random_num = static_cast<int>(std::random_device{}() % 900000 + 100000);
     const std::string tmpdir = flexaids::temp_dir();
-    snprintf(tmpprotname, MAX_PATH__, "%s/flexaid_tmp_%d.pdb", tmpdir.c_str(), random_num);
+    const int tmp_len = std::snprintf(tmpprotname, sizeof(tmpprotname),
+                                      "%s/flexaid_tmp_%d.pdb", tmpdir.c_str(), random_num);
+    if (tmp_len < 0 || static_cast<std::size_t>(tmp_len) >= sizeof(tmpprotname)) {
+        fprintf(stderr, "ERROR: temporary receptor path too long (max %zu bytes): %s\n",
+                sizeof(tmpprotname) - 1, tmpdir.c_str());
+        return 1;
+    }
 
     printf("read PDB file <%s>\n", receptor_pdb);
     modify_pdb(const_cast<char*>(receptor_pdb), tmpprotname,
@@ -124,16 +127,22 @@ int setup_direct_input(FA_Global* FA, GB_Global* GB, VC_Global* VC,
 
     // Write detected spheres for inspection
     char auto_sph[MAX_PATH__];
-    if (FA->temp_path[0] != '\0') {
-        strcpy(auto_sph, FA->temp_path);
-    } else {
-        strcpy(auto_sph, ".");
-    }
+    const char* sph_base = (FA->temp_path[0] != '\0') ? FA->temp_path : ".";
 #ifdef _WIN32
-    strcat(auto_sph, "\\auto_cleft.sph");
+    const int sph_len = std::snprintf(auto_sph, sizeof(auto_sph), "%s\\auto_cleft.sph", sph_base);
 #else
-    strcat(auto_sph, "/auto_cleft.sph");
+    const int sph_len = std::snprintf(auto_sph, sizeof(auto_sph), "%s/auto_cleft.sph", sph_base);
 #endif
+    if (sph_len < 0 || static_cast<std::size_t>(sph_len) >= sizeof(auto_sph)) {
+        fprintf(stderr, "ERROR: auto_cleft.sph path too long (max %zu bytes): %s\n",
+                sizeof(auto_sph) - 1, sph_base);
+        while (spheres != NULL) {
+            sphere* prev = spheres->prev;
+            free(spheres);
+            spheres = prev;
+        }
+        return 1;
+    }
     write_cleft_spheres(spheres, auto_sph);
     printf("detected cleft written to %s\n", auto_sph);
 
