@@ -1467,27 +1467,32 @@ double BindingMode::receptor_conformational_entropy() const
 }
 
 
-/// Helper: in-place heavy-atom RMSD between flat [x0,y0,z0,...] pose coordinate vectors.
-static double ccbm_inplace_rmsd(const std::vector<float>& a, const std::vector<float>& b) {
-	const std::size_t L = a.size();
+/// Helper: in-place heavy-atom RMSD over the first coord_len elements
+/// (multiple of 3) of flat [x0,y0,z0,...] pose coordinate vectors.
+static double ccbm_inplace_rmsd(const std::vector<float>& a,
+                                const std::vector<float>& b,
+                                std::size_t coord_len) {
 	double sum_sq = 0.0;
-	for (std::size_t k = 0; k < L; ++k) {
+	for (std::size_t k = 0; k < coord_len; ++k) {
 		const double d = static_cast<double>(a[k]) - static_cast<double>(b[k]);
 		sum_sq += d * d;
 	}
-	const double n_atoms = static_cast<double>(L / 3);
+	const double n_atoms = static_cast<double>(coord_len / 3);
 	return std::sqrt(sum_sq / n_atoms);
 }
 
 /// Shared helper for CCBM mutual information and entropy decomposition.
 ///
 /// Determines ligand state clusters across poses in three ordered modes:
-///  1. Geometry mode: if all poses have non-empty vPose of equal length L >= 3
-///     and L % 3 == 0, run deterministic greedy leader clustering by in-place
-///     heavy-atom RMSD (cutoff = 1.0 A), independent of model_index.
+///  1. Geometry mode: if all poses have equal-length vPose matching either pure
+///     3D coordinates (L = 3*N, N >= 1) or multi-model FastOPTICS descriptors
+///     (L = 3*N + 1, N >= 1, trailing element is scaled model_index), and every
+///     element of the coordinate-only slice [0, 3*N) is finite, run
+///     deterministic greedy leader clustering by in-place heavy-atom RMSD
+///     (cutoff = 1.0 A) on [0, 3*N), independent of model_index.
 ///  2. Shared-chromosome mode: else if any chrom_index appears across >= 2
 ///     distinct model_index values, use chrom_index as ligand state ID.
-///  3. Fail-closed mode: else (empty/inconsistent vPose and all-unique
+///  3. Fail-closed mode: else (empty/inconsistent/non-finite vPose and all-unique
 ///     chrom_index values — no ligand-state correspondence across conformers),
 ///     return I_mutual = 0.0, microstate S_total, conformer marginal S_receptor,
 ///     and S_ligand = max(0.0, S_total - S_receptor).
@@ -1520,14 +1525,29 @@ static BindingMode::EntropyDecomposition compute_ccbm_entropy_components(
 	};
 
 	// 2. Determine ligand cluster ID lig_id[i]
+	// Accept pure coordinates (3*N) and multi-model FastOPTICS joint-space
+	// descriptors (3*N + 1) where the trailing scalar encodes model_index.
 	const std::size_t ref_len = poses[0].vPose.size();
-	bool use_geometry_clustering = (ref_len >= 3 && ref_len % 3 == 0);
+	std::size_t coord_len = 0;
+	if (ref_len >= 3 && ref_len % 3 == 0) {
+		coord_len = ref_len;
+	} else if (ref_len >= 4 && ref_len % 3 == 1) {
+		coord_len = ref_len - 1;
+	}
+	bool use_geometry_clustering = (coord_len >= 3);
 	if (use_geometry_clustering) {
-		for (std::size_t i = 1; i < n_poses; ++i) {
+		for (std::size_t i = 0; i < n_poses; ++i) {
 			if (poses[i].vPose.size() != ref_len) {
 				use_geometry_clustering = false;
 				break;
 			}
+			for (std::size_t k = 0; k < coord_len; ++k) {
+				if (!std::isfinite(poses[i].vPose[k])) {
+					use_geometry_clustering = false;
+					break;
+				}
+			}
+			if (!use_geometry_clustering) break;
 		}
 	}
 
@@ -1541,7 +1561,7 @@ static BindingMode::EntropyDecomposition compute_ccbm_entropy_components(
 		for (std::size_t i = 0; i < n_poses; ++i) {
 			int assigned = -1;
 			for (std::size_t c = 0; c < leaders.size(); ++c) {
-				if (ccbm_inplace_rmsd(poses[i].vPose, poses[leaders[c]].vPose) <= rmsd_cutoff) {
+				if (ccbm_inplace_rmsd(poses[i].vPose, poses[leaders[c]].vPose, coord_len) <= rmsd_cutoff) {
 					assigned = static_cast<int>(c);
 					break;
 				}
