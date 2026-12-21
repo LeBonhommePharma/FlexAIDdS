@@ -227,7 +227,7 @@ struct cf_str{  // Complementarity Function value structure
 	// construction broke and status is set to 7.
 	int    dsvib_nflex;
 	// 0 = gate off (never computed)      1 = ok
-	// 2 = degenerate: fewer than 2 torsional DOFs (rigid ligand; dS_vib is 0 by physics)
+	// 2 = rigid ligand with zero torsional DOFs (empty sum)
 	// 3 = mode-count mismatch between the two states (cancellation precondition violated)
 	// 4 = a model did not build            5 = no run temperature available
 	// 6 = the engine's flexbond gene range is not readable as rotatable bonds
@@ -575,8 +575,8 @@ struct FA_Global_struct{
 	// A SEPARATE GATE FROM tencom_weight ON PURPOSE. tencom_weight multiplies the
 	// dimensionless Cartesian Shannon h_rep and means something else; overloading
 	// it would make one number select two different physics. 0 = off (default),
-	// 1 = on. There is no weight field because the term carries none: -T*dS_vib
-	// is a free energy in kcal/mol and enters dG with unit coefficient.
+	// 1 = use the experimental sum of CF and the modeled -T*dS_vib. The
+	// CF scale is uncalibrated, so the result is still a scoring proxy.
 	int   dsvib_mode;
 	// Run temperature in K for the -T*dS product, captured from the run's own
 	// configuration (the same value that reaches "REMARK temperature"), NEVER a
@@ -953,6 +953,7 @@ void dee_last(psFlexDEE_Node Node, psFlexDEE_Node LastNode);         // sets las
 void dee_print(psFlexDEE_Node psFlexDEENode, int num_rot);           // prints DEE sorted list
 int  cmp_FlexDEE_Nodes(psFlexDEE_Node Node1, psFlexDEE_Node Node2, int num_rot); // compares the DEE list between items
 
+void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* cf);
 double get_apparent_cf_evalue(cfstr* cf);
 double get_cf_evalue(cfstr* cf, FA_Global* FA = nullptr);
 

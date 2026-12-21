@@ -412,13 +412,9 @@ void TorsionalENM::assemble_torsional_(const std::array<float,3>* xyz,
     const int Nf = (field_xyz != nullptr && n_field > 0) ? n_field : 0;
     n_field_nodes_ = Nf;
 
-    // Fewer than 2 DOFs is a DEGENERATE spectrum, not a failed computation: a
-    // rigid ligand has no internal vibrational entropy. Thermodynamic S_vib would
-    // be 0 (an empty sum, well-defined), but the 32-bin Shannon entropy consumers
-    // use is UNDEFINED over an empty spectrum and identically 0 over one mode.
-    // Refuse so neither can be read as a measurement. Measured on Astex-84: 4
-    // ligands have 0 rotatable bonds and 5 have exactly 1.
-    if (M < 2) return;
+    // A one-dimensional harmonic oscillator has a stiffness and an entropy.
+    // Keep the spectral histogram guard for callers using the default topology.
+    if (M == 0 || (M == 1 && !topo.allow_single_harmonic_mode)) return;
 
     // Jacobian J[k][node] = u_k x (r_node - r_pivot) for nodes DOWNSTREAM of DOF
     // k's bond, zero otherwise. Downstream = reachable from the distal node over

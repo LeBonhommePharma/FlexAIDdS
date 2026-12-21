@@ -205,10 +205,13 @@ public:
         /// Undirected adjacency over node indices, used to find the atoms
         /// downstream of each rotated bond.
         std::vector<std::vector<int>>   adjacency;
+        /// Allow the one-coordinate Hessian for a harmonic entropy difference.
+        /// Spectral histogram callers still require at least two modes.
+        bool allow_single_harmonic_mode = false;
     };
 
     /// Same Hessian, same spring, same basis as the atom[] overload -- only the
-    /// source of the topology differs. Refuses below 2 DOFs for the same reason.
+    /// source of the topology differs. Single-mode harmonic use is opt-in.
     void build_from_ligand_torsional(const std::array<float,3>* xyz,
                                      int   n_nodes,
                                      const LigandTopology& topo,

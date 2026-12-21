@@ -5,7 +5,7 @@
 #include "tENCoM/tencm.h"
 #include "encom.h"      // encom::ENCoMEngine::compute_vibrational_entropy (classical HO S_vib)
 
-#include <mutex>
+#include <cmath>
 #include <array>
 #include <algorithm>   // std::find / std::min / std::max for the flexbond DOF set
 
@@ -74,8 +74,8 @@ static double compute_ligand_h_rep(const FA_Global* FA, const atom* atoms) {
 //                Astex roster.
 //   this term    classical-harmonic S_vib over the ligand's TORSIONAL (dihedral)
 //                DOFs -- a sum over modes, so 0 modes gives exactly 0 and a rigid
-//                ligand is correct rather than undefined. In kcal/mol/K, so
-//                -T*dS_vib is in kcal/mol and enters dG with NO fitted weight.
+//                ligand gives a defined zero. The modeled -T*dS_vib is in
+//                kcal/mol. Its optional addition to CF does not calibrate CF.
 //
 // THE CYCLE, AND WHY ONLY TWO TERMS ARE COMPUTED. dS_vib(bind) =
 // S(complex) - S(apo) - S(ligand). No builder in tencm.cpp assembles a joint
@@ -93,7 +93,7 @@ static double compute_ligand_h_rep(const FA_Global* FA, const atom* atoms) {
 // same M surviving modes. vibrational_eigenvalues() can drop a non-finite or
 // non-positive eigenvalue in one state and not the other, which would leave a
 // calibration-dependent residue masquerading as physics. A mismatch is refused.
-static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* cf)
+void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* cf)
 {
 	cf->dsvib_status = 0;
 	if (!FA || FA->dsvib_mode <= 0) return;
@@ -102,19 +102,20 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 	                         ? FA->resligand->fatm[0] : -1;
 	const int lig_end_incl = (FA->resligand && FA->resligand->latm)
 	                         ? FA->resligand->latm[0] : -1;
-	if (lig_start < 0 || lig_end_incl < lig_start) { cf->dsvib_status = 4; return; }
+	const int n_end = (FA->atm_cnt_real > 0) ? FA->atm_cnt_real : FA->atm_cnt;
+	if (!atoms || lig_start < 1 || lig_end_incl < lig_start || lig_end_incl > n_end) {
+		cf->dsvib_status = 4;
+		return;
+	}
 
 	// Temperature from the RUN, never a literal. 0 means the configuration never
 	// established one, and a thermodynamic term with an invented temperature is
 	// worse than no term at all.
 	const double T_K = static_cast<double>(FA->dsvib_T_K);
-	if (!(T_K > 0.0)) { cf->dsvib_status = 5; return; }
+	if (!std::isfinite(T_K) || !(T_K > 0.0)) { cf->dsvib_status = 5; return; }
 
-	// ── fixed receptor field nodes, built ONCE ──────────────────────────────
-	// The receptor is rigid for the whole run (autoflex_max = 0), so its heavy
-	// atoms and the cell grid over them are run-invariant. Rebuilding per pose
-	// would dominate the cost; caching makes the per-pose work proportional to
-	// the LIGAND size, not the receptor's.
+	// Each worker reuses the grid only for the same heavy-atom coordinates.
+	// A pointer or atom count alone is ambiguous when a caller reuses storage.
 	struct FieldGrid {
 		std::vector<std::array<float,3>> pts;
 		std::vector<int>   starts;      // CSR offsets, size nx*ny*nz + 1
@@ -124,24 +125,29 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 		int   nx = 0, ny = 0, nz = 0;
 		int   n_receptor_heavy = 0;
 	};
-	static FieldGrid   grid;
-	static std::once_flag grid_once;
-	std::call_once(grid_once, [&]() {
-		grid.cell = tencm::DEFAULT_RC;     // one rule: the ENM contact cutoff
-		auto is_h = [](const atom& a) noexcept {
-			const char* e = a.element;
-			while (*e == ' ') ++e;
-			return e[0] == 'H' && (e[1] == '\0' || e[1] == ' ');
-		};
-		const int n_end = (FA->atm_cnt_real > 0) ? FA->atm_cnt_real : FA->atm_cnt;
-		for (int ai = 1; ai <= n_end; ++ai) {
-			if (ai >= lig_start && ai <= lig_end_incl) continue;   // ligand is not its own field
-			if (is_h(atoms[ai])) continue;
-			grid.pts.push_back({ atoms[ai].coor[0], atoms[ai].coor[1], atoms[ai].coor[2] });
+	static thread_local FieldGrid grid;
+	static thread_local std::vector<std::array<float,3>> receptor;
+	receptor.clear();
+	auto is_h = [](const atom& a) noexcept {
+		const char* e = a.element;
+		while (*e == ' ') ++e;
+		return e[0] == 'H' && (e[1] == '\0' || e[1] == ' ');
+	};
+	for (int ai = 1; ai <= n_end; ++ai) {
+		if (is_h(atoms[ai])) continue;
+		const auto* p = atoms[ai].coor;
+		if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) {
+			cf->dsvib_status = 4;
+			return;
 		}
+		if (ai < lig_start || ai > lig_end_incl)
+			receptor.push_back({p[0], p[1], p[2]});
+	}
+	if (receptor.empty()) { cf->dsvib_status = 4; return; }
+	if (grid.pts != receptor) {
+		grid.cell = tencm::DEFAULT_RC;
+		grid.pts.swap(receptor);
 		grid.n_receptor_heavy = static_cast<int>(grid.pts.size());
-		if (grid.pts.empty()) return;
-
 		float hi[3];
 		for (int d = 0; d < 3; ++d) { grid.lo[d] = grid.pts[0][d]; hi[d] = grid.pts[0][d]; }
 		for (const auto& p : grid.pts)
@@ -179,8 +185,7 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 		        "cutoff=%.2fA T=%.2fK basis=torsional units=kcal/mol/K\n",
 		        grid.n_receptor_heavy, grid.nx, grid.ny, grid.nz,
 		        grid.cell, static_cast<double>(tencm::DEFAULT_RC), T_K);
-	});
-	if (grid.pts.empty()) { cf->dsvib_status = 4; return; }
+	}
 
 	// ── per-pose: gather receptor heavy atoms within cutoff of the ligand ───
 	const float rc = tencm::DEFAULT_RC;
@@ -188,14 +193,10 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 	std::vector<char>& picked = tl_ic2cf_scratch.dsvib_picked;
 	field.clear();
 	picked.assign(grid.pts.size(), 0);
-	auto is_h2 = [](const atom& a) noexcept {
-		const char* e = a.element;
-		while (*e == ' ') ++e;
-		return e[0] == 'H' && (e[1] == '\0' || e[1] == ' ');
-	};
+
 	const float rc2 = rc * rc;
 	for (int ai = lig_start; ai <= lig_end_incl; ++ai) {
-		if (is_h2(atoms[ai])) continue;
+		if (is_h(atoms[ai])) continue;
 		const float* L = atoms[ai].coor;
 		int ix = static_cast<int>((L[0] - grid.lo[0]) / grid.cell);
 		int iy = static_cast<int>((L[1] - grid.lo[1]) / grid.cell);
@@ -239,14 +240,14 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 	// agreement, so there is ONE perception in this process instead of two that
 	// have to be cross-checked afterwards.
 	const int fb0 = FA->map_par_flexbond_first_index;
-	const int nfb = (fb0 >= 0) ? FA->nflexbonds : 0;
+	const int nfb = FA->nflexbonds;
+	if (nfb < 0 || (nfb > 0 && (fb0 < 0 || !FA->map_par))) {
+		cf->dsvib_status = 6;
+		return;
+	}
 	cf->dsvib_nflex = nfb;
 
-	auto is_h3 = [](const atom& a) noexcept {
-		const char* e = a.element;
-		while (*e == ' ') ++e;
-		return e[0] == 'H' && (e[1] == '\0' || e[1] == ' ');
-	};
+
 
 	// Heavy-atom node array over the ligand span. Same rule and same ordering as
 	// tencm's own perception, so coordinates and topology index the same nodes.
@@ -255,7 +256,7 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 	std::vector<int> node_of(lspan, -1);
 	lxyz.reserve(lspan);
 	for (int ai = lig_start; ai <= lig_end_incl; ++ai) {
-		if (is_h3(atoms[ai])) continue;
+		if (is_h(atoms[ai])) continue;
 		node_of[static_cast<std::size_t>(ai - lig_start)] = static_cast<int>(lxyz.size());
 		lxyz.push_back({ atoms[ai].coor[0], atoms[ai].coor[1], atoms[ai].coor[2] });
 	}
@@ -285,16 +286,27 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 	for (int p = fb0; fb0 >= 0 && p < fb0 + nfb; ++p) {
 		if (FA->map_par[p].typ != 2 || FA->map_par[p].bnd < 0) { ++n_range_bad; continue; }
 		const int a  = FA->map_par[p].atm;
+		if (a < lig_start || a > lig_end_incl) { ++n_unmapped; continue; }
 		const int b0 = atoms[a].rec[0];
 		const int b1 = atoms[a].rec[1];
 		if (b0 < lig_start || b0 > lig_end_incl ||
 		    b1 < lig_start || b1 > lig_end_incl) { ++n_unmapped; continue; }
 		const int n0 = node_of[static_cast<std::size_t>(b0 - lig_start)];
 		const int n1 = node_of[static_cast<std::size_t>(b1 - lig_start)];
-		if (n0 < 0 || n1 < 0) { ++n_unmapped; continue; }
-		const std::pair<int,int> key{ std::min(n0,n1), std::max(n0,n1) };
-		if (std::find(topo.rot_bonds.begin(), topo.rot_bonds.end(), key)
-		    == topo.rot_bonds.end()) topo.rot_bonds.push_back(key);
+		if (n0 < 0 || n1 < 0 || n0 == n1) { ++n_unmapped; continue; }
+		// rec[0] is bonded to the reconstructed atom. The subtree on that
+		// side moves about rec[1] -> rec[0], independent of atom numbering.
+		const auto& neighbours = topo.adjacency[static_cast<std::size_t>(n1)];
+		if (std::find(neighbours.begin(), neighbours.end(), n0) == neighbours.end()) {
+			++n_unmapped;
+			continue;
+		}
+		const bool duplicate = std::any_of(topo.rot_bonds.begin(), topo.rot_bonds.end(),
+			[n0, n1](const auto& bond) {
+				return (bond.first == n1 && bond.second == n0) ||
+				       (bond.first == n0 && bond.second == n1);
+			});
+		if (!duplicate) topo.rot_bonds.emplace_back(n1, n0);
 	}
 	if (n_range_bad > 0 || n_unmapped > 0) {
 		cf->dsvib_ndof   = static_cast<int>(topo.rot_bonds.size());
@@ -304,6 +316,7 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 
 	// ── the two spectra: SAME DOFs, SAME spring, SAME cutoff, one difference ──
 	// Explicit-topology overloads, so neither state re-perceives anything.
+	topo.allow_single_harmonic_mode = true;
 	tencm::TorsionalENM enm_free, enm_field;
 	enm_free.build_from_ligand_torsional(lxyz.data(), Na, topo, rc);
 	enm_field.build_from_ligand_torsional_in_field(
@@ -322,13 +335,10 @@ static void compute_ligand_dsvib(const FA_Global* FA, const atom* atoms, cfstr* 
 		return;
 	}
 
-	// Fewer than 2 rotatable bonds: the builder refuses (the 32-bin Shannon
-	// functional is undefined there), but the THERMODYNAMIC answer is not
-	// undefined -- a rigid ligand has no internal torsional entropy to lose, so
-	// S_vib = 0 exactly in both states and dS_vib = 0 exactly. Report that as a
-	// computed zero with its own status, not as a failure and not as a silent 0.
+	// Only the empty sum is a rigid-ligand zero. One torsion still has a
+	// finite harmonic entropy difference if both stiffnesses are positive.
 	if (!enm_free.is_built() || !enm_field.is_built()) {
-		if (cf->dsvib_ndof < 2) {
+		if (cf->dsvib_ndof == 0) {
 			cf->dsvib_s_free = 0.0; cf->dsvib_s_field = 0.0;
 			cf->dsvib_ds = 0.0;     cf->minus_T_dsvib = 0.0;
 			cf->dsvib_status = 2;
@@ -915,14 +925,8 @@ double get_apparent_cf_evalue(cfstr* cf) {
 			if (FA && FA->tencom_weight > 0.0f) {
 				total += static_cast<double>(FA->tencom_weight) * cf->h_rep;
 			}
-			// -T*dS_vib enters with UNIT coefficient. There is deliberately no
-			// weight field to multiply here: the term is already a free energy in
-			// kcal/mol, and a fitted weight is exactly what makes the h_rep line
-			// above a heuristic instead of physics. Any weight sweep is a
-			// sensitivity diagnostic run from outside, never a fit inside the CF.
-			// Guarded on status == 1 so a refused computation (degenerate spectrum,
-			// mode-count mismatch, missing temperature) contributes nothing rather
-			// than a zero that reads like a measured zero.
+			// Explicit experimental objective only. CF has an arbitrary scale,
+			// so this uncalibrated sum remains a scoring proxy.
 			if (FA && FA->dsvib_mode > 0 && cf->dsvib_status == 1) {
 				total += cf->minus_T_dsvib;
 			}

@@ -21,6 +21,9 @@
 #include "flexaid.h"
 #include "Vcontacts.h"
 
+#include <algorithm>
+#include <cmath>
+#include <memory>
 #include <vector>
 
 extern double get_cf_evalue(cfstr* cf, FA_Global* FA);
@@ -339,4 +342,91 @@ TEST(CFClashInvariants, WallTermIsNotDroppedFromTheSum) {
     EXPECT_NEAR(get_cf_evalue(&huge, nullptr) - get_cf_evalue(&none, nullptr),
                 1.0e6, 1e-6)
         << "wall entered the sum with weight != 1";
+}
+
+namespace {
+// The same directed reconstruction records in two atom numbering schemes.
+// The fourth atom rotates about the bond 1 -> 2. Its field spring points
+// along its instantaneous velocity, so the one-coordinate result is analytic.
+class TorsionalFixture {
+    std::unique_ptr<FA_Global> fa = std::make_unique<FA_Global>();
+    std::vector<atom> atoms = std::vector<atom>(7);
+    resid ligand{};
+    int first = 2;
+    int last = 0;
+    optmap genes[2]{};
+
+public:
+    explicit TorsionalFixture(int rotors, bool reverse = false) {
+        const int count = 3 + rotors;
+        last = first + count - 1;
+        ligand.fatm = &first;
+        ligand.latm = &last;
+        fa->resligand = &ligand;
+        fa->atm_cnt_real = fa->atm_cnt = last;
+        fa->map_par_flexbond_first_index = rotors ? 0 : -1;
+        fa->nflexbonds = rotors;
+        fa->map_par = genes;
+        fa->dsvib_mode = 1;
+        fa->dsvib_T_K = 300;
+        auto index = [&](int k) { return reverse ? last - k : first + k; };
+        const float xyz[][3] = {{0,1,0}, {0,0,0}, {1,0,0}, {1,0,1}, {2,1,1.5f}};
+        for (int i = 0; i < count; ++i) {
+            atom& a = atoms[index(i)];
+            a.element[0] = 'C';
+            std::copy_n(xyz[i], 3, a.coor);
+            if (i) a.bond[++a.bond[0]] = index(i - 1);
+            if (i + 1 < count) a.bond[++a.bond[0]] = index(i + 1);
+        }
+        for (int i = 0; i < rotors; ++i) {
+            int a = index(3 + i);
+            genes[i] = {2, a, i + 1};
+            atoms[a].rec[0] = index(2 + i);
+            atoms[a].rec[1] = index(1 + i);
+        }
+    }
+
+    cfstr measure(float receptor_x, bool hydrogen = false) {
+        atoms[1].element[0] = hydrogen ? 'H' : 'C';
+        atoms[1].coor[0] = receptor_x;
+        atoms[1].coor[1] = 2;
+        atoms[1].coor[2] = 1;
+        cfstr cf{};
+        compute_ligand_dsvib(fa.get(), atoms.data(), &cf);
+        return cf;
+    }
+};
+} // namespace
+
+TEST(TorsionalField, ZeroAndOneCoordinateHaveDifferentThermodynamics) {
+    const auto rigid = TorsionalFixture(0).measure(1);
+    EXPECT_EQ(rigid.dsvib_status, 2);
+    EXPECT_EQ(rigid.minus_T_dsvib, 0.0);
+    const auto one = TorsionalFixture(1).measure(1);
+    EXPECT_EQ(one.dsvib_ndof, 1);
+    EXPECT_EQ(one.dsvib_status, 1);
+    const double spring_ratio = std::pow(9.0 / 2, 6) / 6561;
+    EXPECT_NEAR(one.minus_T_dsvib, 0.5 * 300 * 0.00198720425864 * std::log1p(spring_ratio), 1e-6);
+}
+
+TEST(TorsionalField, AtomRenumberingPreservesTheMovingSide) {
+    const auto original = TorsionalFixture(2).measure(1);
+    const auto reverse = TorsionalFixture(2, true).measure(1);
+    ASSERT_EQ(original.dsvib_status, 1);
+    ASSERT_EQ(reverse.dsvib_status, 1);
+    EXPECT_GT(original.minus_T_dsvib, 0);
+    EXPECT_NEAR(original.minus_T_dsvib, reverse.minus_T_dsvib, 1e-10);
+}
+
+TEST(TorsionalField, ReusedStorageCannotRetainThePreviousReceptor) {
+    TorsionalFixture fixture(2);
+    const auto far = fixture.measure(101);
+    ASSERT_EQ(far.dsvib_status, 1);
+    EXPECT_NEAR(far.minus_T_dsvib, 0, 1e-12);
+    const auto near = fixture.measure(1);
+    ASSERT_EQ(near.dsvib_status, 1);
+    EXPECT_GT(near.minus_T_dsvib, 0);
+    EXPECT_NEAR(fixture.measure(101).minus_T_dsvib, 0, 1e-12);
+    EXPECT_EQ(fixture.measure(1, true).dsvib_status, 4);
+    EXPECT_NEAR(fixture.measure(1).minus_T_dsvib, near.minus_T_dsvib, 1e-12);
 }
