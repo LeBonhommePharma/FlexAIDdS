@@ -505,7 +505,7 @@ if(FLEXAIDS_BUILD_CORE)
 add_executable(FlexAID "")
 # Slimmed: use central OBJECT library instead of duplicating ~150 source files.
 # Only the dedicated entry points + the core objects.
-target_sources(FlexAID PRIVATE LIB/top.cpp LIB/version_info.cpp)
+target_sources(FlexAID PRIVATE LIB/top.cpp LIB/version_info.cpp LIB/DatasetRunnerProvenance.cpp)
 target_link_libraries(FlexAID PRIVATE flexaid_core)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(FlexAID PRIVATE m)

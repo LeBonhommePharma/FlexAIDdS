@@ -43,9 +43,10 @@
 #include "shell_exec.h"
 #include "UnifiedHardwareDispatch.h"
 #include "flexaidds_flags.h"
+#include "EnvFlags.h"
+#include "DatasetRunnerProvenance.h"
 #if defined(FLEXAIDDS_ENABLE_REDOCK)
 #include "DatasetRunner.h"
-#include "DatasetRunnerProvenance.h"
 #include "RunReceipt.h"
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -967,6 +968,8 @@ int main(int argc, char **argv){
 	std::string output_prefix = "flexaid_out";
 	std::string cached_grid_path;  // Strategy A: .rrg grid cache path from "grid_file" JSON key
 	double user_conc_M = 1.0;  // P3: per-run concentration for grand canonical (default 1M)
+	bool concentration_requested = false;
+	const bool report_protocol = flexaids::env_bool("FLEXAIDDS_REPORT_PROTOCOL");
 
 	if (argc < 2) {
 		print_usage(argv[0]);
@@ -1126,7 +1129,18 @@ int main(int argc, char **argv){
 			if (arg == "--folded") { use_folded = true; continue; }
 			if (arg == "--natural") { use_natural = true; continue; }
 			if (arg == "--conc" || arg == "--concentration") {
-				if (a + 1 < argc) user_conc_M = std::atof(argv[++a]);
+				if (a + 1 >= argc) {
+					fprintf(stderr, "ERROR: --conc requires a concentration in M\n");
+					Terminate(1);
+				}
+				char* end = nullptr;
+				user_conc_M = std::strtod(argv[++a], &end);
+				if (end == argv[a] || *end != '\0' || !std::isfinite(user_conc_M) ||
+				    user_conc_M <= 0.0 || user_conc_M > 1e3) {
+					fprintf(stderr, "ERROR: --conc must be finite and in (0, 1000] M\n");
+					Terminate(1);
+				}
+				concentration_requested = true;
 				continue;
 			}
 			if (arg == "-h" || arg == "--help") { print_usage(argv[0]); Terminate(0); }
@@ -1421,7 +1435,14 @@ int main(int argc, char **argv){
 			strcat(emat, "/MC_st0r5.2_6.dat");
 #endif
 			printf("interaction matrix is <%s>\n", emat);
+			const auto matrix_md5 = report_protocol ? dataset::provenance_file_md5(emat) : std::string{};
 			read_emat(FA, emat);
+			if (report_protocol) {
+				if (matrix_md5.size() != 32 || matrix_md5 != dataset::provenance_file_md5(emat))
+					throw std::runtime_error("Unable to verify the scoring matrix used during loading");
+				printf("[RUN_PROTOCOL] temperature_K=%.17g matrix_md5=%s seed=%d\n",
+				       static_cast<double>(FA->temperature), matrix_md5.c_str(), GB->seed);
+			}
 		}
 
 		// ── 2. Check if target is RNA ──
@@ -3156,9 +3177,7 @@ int main(int argc, char **argv){
 		// relaxing the positive-temperature invariant in the thermodynamic classes,
 		// which is correct and should stay.
 		//
-		// Leaving active_ts null is safe on this path: cluster() accepts the pointer
-		// but never dereferences it, and the post-run [GRAND] reporting block below
-		// is already wrapped in `if (active_ts)`.
+		// All registration paths accept a null server for canonical CF-only runs.
 		if (FA->temperature > 0) {
 			target::TargetConfig tcfg;
 			tcfg.temperature_K = static_cast<double>(FA->temperature);
@@ -3550,6 +3569,13 @@ int main(int argc, char **argv){
 						post_engine.add_sample(chrom_snapshot[si].evalue);
 					}
 					auto post_thermo = post_engine.compute();
+					if (report_protocol) {
+						printf("[ENSEMBLE] stage=post_rescore temperature_K=%.17g n=%d "
+						       "F=%.17g mean=%.17g S=%.17g log_Z=%.17g claim_validity=proxy_only\n",
+						       static_cast<double>(FA->temperature), n_chrom_snapshot,
+						       post_thermo.free_energy, post_thermo.mean_energy,
+						       post_thermo.entropy, post_thermo.log_Z);
+					}
 					printf("\n%s======= Post-GA CF-proxy ensemble diagnostics (%sT parameter=%uK%s) =======%s\n",
 					       tui::tangerine(), tui::T(), FA->temperature, tui::tangerine(), tui::reset());
 					printf("  claim_validity = proxy_only\n");
@@ -3569,20 +3595,24 @@ int main(int argc, char **argv){
 			printf("n_chrom_snapshot=%d\n", n_chrom_snapshot);
 			fflush(stdout);
 
+			// ParallelDock already registered all regions. Its representative
+			// must not replace that ensemble or become a second competitor.
+			auto* cluster_ts = use_parallel_dock ? nullptr : active_ts;
+			auto* requested_ts = (report_protocol || concentration_requested) ? cluster_ts : nullptr;
 			if( strcmp(FA->clustering_algorithm,"FO") == 0 )
 			{
 				printf("using the Fast OPTICS (FO) density based clustering algorithm.\n");
-				FastOPTICS_cluster(FA,GB,VC,chrom_snapshot,gene_lim,atoms,residue,cleftgrid,n_chrom_snapshot,end_strfile,tmp_end_strfile,dockinp,gainp, active_ts, "ga-ligand");
+				FastOPTICS_cluster(FA,GB,VC,chrom_snapshot,gene_lim,atoms,residue,cleftgrid,n_chrom_snapshot,end_strfile,tmp_end_strfile,dockinp,gainp, cluster_ts, "ga-ligand");
 			}
 			else if( strcmp(FA->clustering_algorithm,"DP") == 0 )
 			{
 				printf("using the Density Peak (DP) based clustering algorithm.\n");
-				DensityPeak_cluster(FA,GB,VC,chrom_snapshot,gene_lim,atoms,residue,cleftgrid,n_chrom_snapshot,end_strfile,tmp_end_strfile,dockinp,gainp, active_ts, "ga-ligand");
+				DensityPeak_cluster(FA,GB,VC,chrom_snapshot,gene_lim,atoms,residue,cleftgrid,n_chrom_snapshot,end_strfile,tmp_end_strfile,dockinp,gainp, requested_ts, "ga-ligand");
 			}
 			else
 			{
 				printf("using the Complementarity Function (CF) based clustering algorithm.\n");
-				cluster(FA,GB,VC,chrom_snapshot,gene_lim,atoms,residue,cleftgrid,n_chrom_snapshot,end_strfile,tmp_end_strfile,dockinp,gainp, active_ts, "ga-ligand");
+				cluster(FA,GB,VC,chrom_snapshot,gene_lim,atoms,residue,cleftgrid,n_chrom_snapshot,end_strfile,tmp_end_strfile,dockinp,gainp, requested_ts, "ga-ligand");
 			}
 
 			// P1/P5: augment output with grand canonical info if ts active.

@@ -3,6 +3,7 @@
 #include "MinibatchSampler.h"
 #include "ga_constants.h"
 #include "TargetServer.h"
+#include "ClusterEnsemble.h"
 
 #include <algorithm>
 #include <cmath>
@@ -228,16 +229,8 @@ void FastOPTICS_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome*
     population.output_Population(FA->max_results, end_strfile, tmp_end_strfile, dockinp, gainp,
                                  algo.get_minPoints());
 
-    // P1 cluster hook: if TargetServer provided, register real log_Z from BindingPopulation
-    if (ts && !ligand_name.empty()) {
-        auto sess = ts->create_session(ligand_name);
-        sess.completed = true;
-        sess.n_poses = population.get_Population_size();
-        sess.conc_M = ts->default_conc_M(); // P3: from ts config
-        sess.log_Z = population.get_log_Z();  // P1: full ensemble, not dG approx
-        ts->register_result(sess);
-        printf("[GRAND] log_Z=%.6g ligand=%s n_modes=%d conc=%.6g\n",
-               sess.log_Z, ligand_name.c_str(), population.get_Population_size(), sess.conc_M);
-    }
+    if (ts && !ligand_name.empty())
+        target::register_ensemble(*ts, ligand_name, population.get_global_ensemble(),
+                                  population.get_Population_size());
     printf("-- end of FastOPTICS_cluster --\n");
 }

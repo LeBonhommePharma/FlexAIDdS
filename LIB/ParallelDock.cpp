@@ -3,7 +3,9 @@
 #include "GaChromosomeStorage.h"
 #include "fileio.h"
 #include "SerialRegionExecution.h"
+#include "ClusterEnsemble.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -108,16 +110,10 @@ void ParallelDockManager::run(
 
     printf("ParallelDock: completed %d region GA runs\n", n_regions);
 
-    // P1: if TargetServer provided at construction, register real log_Z from global engine
     if (ts_ && !ligand_name_.empty()) {
-        auto eng = get_global_engine();
-        auto sess = ts_->create_session(ligand_name_);
-        sess.completed = true;
-        sess.n_poses = 0; // aggregate from regions if needed
-        sess.conc_M = ts_ ? ts_->default_conc_M() : 1.0; // P3
-        sess.log_Z = eng.compute().log_Z;
-        ts_->register_result(sess);
-        printf("[GRAND] ParallelDock registered log_Z=%.6g for %s\n", sess.log_Z, ligand_name_.c_str());
+        const auto occupied = std::count_if(results_.begin(), results_.end(),
+            [](const auto& region) { return !region.energies.empty(); });
+        target::register_ensemble(*ts_, ligand_name_, get_global_engine(), static_cast<int>(occupied));
     }
 }
 

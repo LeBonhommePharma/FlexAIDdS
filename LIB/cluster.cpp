@@ -8,6 +8,7 @@
 #include "PoseProvenance.h"
 #include "ClusterRepMode.h"
 #include "TargetServer.h"
+#include "ClusterEnsemble.h"
 #include "tencom_ledger.h"
 // Receptor side-chain conformational strain. Gate FLEXAIDDS_RECEPTOR_STRAIN,
 // DEFAULT OFF: unset, evaluate_live() short-circuits and no REMARK is added,
@@ -404,6 +405,8 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
 	// malloc'd to num_chrom elements; sorting past num_of_clusters overflows
 	// when num_chrom < FA->max_results (e.g. entropy-collapsed run with 2 poses).
 	if(num_of_clusters < num_of_results){num_of_results=num_of_clusters;}
+	target::register_cluster_population(ts, ligand_name, chrom, num_chrom,
+	                                    num_of_clusters, FA->temperature);
 
 	// ── Within-cluster representative election (P2) ────────────────────────────
 	// FLEXAIDDS_CLUSTER_REP gate (see ClusterRepMode.h). This SUPERSEDES the

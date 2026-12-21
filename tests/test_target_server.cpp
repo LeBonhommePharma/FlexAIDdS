@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 #include "TargetServer.h"
+#include "ClusterEnsemble.h"
 #include "statmech.h"
 
 #include <algorithm>
@@ -152,6 +153,37 @@ TEST(TargetServer, SkipIncompleteSession) {
     server.register_result(session);  // should be ignored
     EXPECT_EQ(server.completed_sessions(), 0);
     EXPECT_FALSE(server.grand_partition().has_ligand("aspirin"));
+}
+
+TEST(TargetServer, ClusterPopulationUsesAllApparentScoresAndPreservesZeroLogZ) {
+    TargetConfig config;
+    config.default_conc_M = 1.0e-6;
+    TargetServer server(config);
+    chromosome poses[2]{};
+    poses[0].evalue = -100.;  // Neither full CF nor the elected score defines this ensemble.
+    poses[1].evalue = -200.;
+    register_cluster_population(&server, "one", poses, 1, 1, 300.);
+    register_cluster_population(&server, "pair", poses, 2, 1, 300.);
+    ASSERT_EQ(server.completed_sessions(), 2);
+    const auto& gpf = server.grand_partition();
+    EXPECT_NEAR(gpf.log_Xi(), std::log1p(3.e-6), 1.e-15);
+    EXPECT_NEAR(gpf.binding_probability("one"), 1.e-6 / (1. + 3.e-6), 1.e-18);
+    EXPECT_NEAR(gpf.binding_probability("pair"), 2.e-6 / (1. + 3.e-6), 1.e-18);
+    EXPECT_NEAR(gpf.empty_probability(), 1. / (1. + 3.e-6), 1.e-14);
+}
+
+TEST(TargetServer, MissingOrMismatchedClusterDoesNotRegister) {
+    TargetServer server;
+    chromosome pose{};
+    register_cluster_population(nullptr, "canonical", &pose, 1, 1, 300.);
+    register_cluster_population(&server, "empty", &pose, 0, 0, 300.);
+    EXPECT_THROW(register_cluster_population(&server, "hot", &pose, 1, 1, 600.),
+                 std::invalid_argument);
+    pose.app_evalue = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(register_cluster_population(&server, "invalid", &pose, 1, 1, 300.),
+                 std::domain_error);
+    EXPECT_EQ(server.completed_sessions(), 0);
+    EXPECT_DOUBLE_EQ(server.grand_partition().log_Xi(), 0.);
 }
 
 // ════════════════════════════════════════════════════════════════════════

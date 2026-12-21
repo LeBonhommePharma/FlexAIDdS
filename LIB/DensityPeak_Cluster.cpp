@@ -4,6 +4,7 @@
 #include "ClusterRepMode.h"
 #include "PoseProvenance.h"
 #include "TargetServer.h"
+#include "ClusterEnsemble.h"
 #include "DensityPeakDistance.h"
 #include <cmath>
 #include <limits>
@@ -51,6 +52,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 		(flexaids::cluster_rep_mode() == flexaids::ClusterRepMode::CENTER);
 	int i,j,k;
 	bool Hungarian = false;
+	const int ensemble_count = num_chrom;
 	bool Entropic = ( FA->temperature > 0 ? true : false );
 	float DC = 0.0f;
 	const int nAtoms = residue[atoms[FA->map_par[0].atm].ofres].latm[0] - residue[atoms[FA->map_par[0].atm].ofres].fatm[0] + 1;
@@ -151,7 +153,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 	if (num_chrom <= 1) {
 		free(Chrom);
 		cluster(FA, GB, VC, chrom, gene_lim, atoms, residue, cleftgrid,
-		        num_chrom, end_strfile, tmp_end_strfile, dockinp, gainp);
+		        num_chrom, end_strfile, tmp_end_strfile, dockinp, gainp, ts, ligand_name);
 		return;
 	}
 
@@ -443,7 +445,8 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 	// if(nClusters < FA->max_results) nResults = nClusters;
 	// else nResults = FA->max_results;
 	nResults = nClusters;
-
+	target::register_cluster_population(ts, ligand_name, chrom, ensemble_count,
+	                                    nClusters, FA->temperature);
 	Clust = (DPcluster*) malloc( nResults * sizeof(DPcluster) );
 	// //  dynamically allocated memory check-up
 	if(Clust == NULL) 
