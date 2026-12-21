@@ -684,7 +684,7 @@ void FastOPTICS::ExpandClusterOrder(int ipt)
 			int iNeigh = *it;
 			if(this->processed[iNeigh] == true) continue;
 
-			float nrdist = this->compute_distance(this->points[iNeigh], this->points[currPt]);
+			float nrdist = this->compute_distance_idx(iNeigh, currPt);
 
 			if(coredist > nrdist)
 				nrdist = coredist;
@@ -696,6 +696,31 @@ void FastOPTICS::ExpandClusterOrder(int ipt)
 			queue.push(tmp);
 		}
 	}
+}
+
+float FastOPTICS::compute_distance_idx(int idx_a, int idx_b)
+{
+	if (idx_a < 0 || idx_b < 0 ||
+	    static_cast<size_t>(idx_a) >= this->points.size() ||
+	    static_cast<size_t>(idx_b) >= this->points.size()) {
+		return 0.0f;
+	}
+
+	// O(1) Metal GPU precomputed distance lookup
+	if (this->useMetalRMSD && !this->metalDistMatrix.empty() &&
+	    idx_a < this->N && idx_b < this->N &&
+	    this->metalDistMatrix.size() >= static_cast<size_t>(this->N) * static_cast<size_t>(this->N)) {
+		return this->metalDistMatrix[static_cast<size_t>(idx_a) * static_cast<size_t>(this->N) + static_cast<size_t>(idx_b)];
+	}
+
+	const auto& a = this->points[idx_a].second;
+	const auto& b = this->points[idx_b].second;
+	float distance = 0.0f;
+	for (int i = 0; i < this->nDimensions; ++i) {
+		float tempDist = a[i] - b[i];
+		distance += tempDist * tempDist;
+	}
+	return sqrtf(distance);
 }
 
 float FastOPTICS::compute_distance(std::pair< chromosome*,std::vector<float> > & a, std::pair< chromosome*,std::vector<float> > & b)

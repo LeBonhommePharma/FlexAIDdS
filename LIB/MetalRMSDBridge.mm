@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 
@@ -104,11 +105,17 @@ static void cpu_pairwise_rmsd(const float* coords, int n_conf, int n_atoms,
 static bool gpu_pairwise_rmsd_single(const float* coords, int n_conf, int n_atoms,
                                       std::vector<float>& dist_matrix)
 {
+    if (!coords || n_conf <= 1 || n_atoms <= 0) return false;
+    if (static_cast<uint64_t>(n_atoms) > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) / 3u)
+        return false;
+
     auto& ctx = get_context();
-    if (!ctx.valid || !ctx.pairwisePipeline) return false;
+    if (!ctx.valid || !ctx.pairwisePipeline || !ctx.queue) return false;
 
     @autoreleasepool {
-    NSUInteger N = static_cast<NSUInteger>(n_conf);
+    uint32_t n_conf_u  = static_cast<uint32_t>(n_conf);
+    uint32_t n_atoms_u = static_cast<uint32_t>(n_atoms);
+    NSUInteger N  = static_cast<NSUInteger>(n_conf);
     NSUInteger M3 = static_cast<NSUInteger>(n_atoms) * 3;
     uint64_t total_pairs = static_cast<uint64_t>(N) * (N - 1) / 2;
 
@@ -126,13 +133,15 @@ static bool gpu_pairwise_rmsd_single(const float* coords, int n_conf, int n_atom
 
     // Dispatch
     id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+    if (!cmd) return false;
     id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    if (!enc) return false;
 
     [enc setComputePipelineState:ctx.pairwisePipeline];
-    [enc setBuffer:coordBuf offset:0 atIndex:0];
-    [enc setBuffer:outBuf   offset:0 atIndex:1];
-    [enc setBytes:&N       length:sizeof(NSUInteger) atIndex:2];
-    [enc setBytes:&M3      length:sizeof(NSUInteger) atIndex:3];
+    [enc setBuffer:coordBuf   offset:0 atIndex:0];
+    [enc setBuffer:outBuf     offset:0 atIndex:1];
+    [enc setBytes:&n_conf_u   length:sizeof(uint32_t) atIndex:2];
+    [enc setBytes:&n_atoms_u  length:sizeof(uint32_t) atIndex:3];
 
     NSUInteger tpg = ctx.pairwisePipeline.maxTotalThreadsPerThreadgroup;
     MTLSize grid     = MTLSizeMake(static_cast<NSUInteger>(total_pairs), 1, 1);
@@ -143,10 +152,10 @@ static bool gpu_pairwise_rmsd_single(const float* coords, int n_conf, int n_atom
     [cmd commit];
     [cmd waitUntilCompleted];
 
-    if (cmd.status == MTLCommandBufferStatusError) {
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
         NSString* desc = cmd.error ? cmd.error.localizedDescription : @"unknown";
-        fprintf(stderr, "[MetalRMSD] GPU command buffer error: %s\n",
-                [desc UTF8String]);
+        fprintf(stderr, "[MetalRMSD] GPU command buffer error (status=%lu): %s\n",
+                (unsigned long)cmd.status, [desc UTF8String]);
         return false;
     }
 
@@ -160,7 +169,7 @@ static bool gpu_pairwise_rmsd_single(const float* coords, int n_conf, int n_atom
     for (NSUInteger i = 0; i < N; ++i) {
         for (NSUInteger j = i + 1; j < N; ++j) {
             float rmsd_sq = raw[idx] * inv_n_atoms; // divide by n_atoms for RMSD^2
-            float rmsd = sqrtf(rmsd_sq);
+            float rmsd = sqrtf(rmsd_sq > 0.0f ? rmsd_sq : 0.0f);
             dist_matrix[static_cast<size_t>(i) * N + j] = rmsd;
             dist_matrix[static_cast<size_t>(j) * N + i] = rmsd;
             ++idx;
@@ -180,10 +189,17 @@ static bool gpu_pairwise_rmsd_single(const float* coords, int n_conf, int n_atom
 static bool gpu_pairwise_rmsd_tiled(const float* coords, int n_conf, int n_atoms,
                                      std::vector<float>& dist_matrix)
 {
-    auto& ctx = get_context();
-    if (!ctx.valid) return false;
+    if (!coords || n_conf <= 1 || n_atoms <= 0) return false;
+    if (static_cast<uint64_t>(n_atoms) > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) / 3u)
+        return false;
 
-    NSUInteger N = static_cast<NSUInteger>(n_conf);
+    auto& ctx = get_context();
+    if (!ctx.valid || !ctx.queue) return false;
+
+    @autoreleasepool {
+    uint32_t n_conf_u  = static_cast<uint32_t>(n_conf);
+    uint32_t n_atoms_u = static_cast<uint32_t>(n_atoms);
+    NSUInteger N  = static_cast<NSUInteger>(n_conf);
     NSUInteger M3 = static_cast<NSUInteger>(n_atoms) * 3;
     NSUInteger coord_bytes = N * M3 * sizeof(float);
 
@@ -221,13 +237,15 @@ static bool gpu_pairwise_rmsd_tiled(const float* coords, int n_conf, int n_atoms
         if (!outBuf) return false;
 
         id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        if (!cmd) return false;
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!enc) return false;
 
         [enc setComputePipelineState:tiledPipeline];
-        [enc setBuffer:coordBuf offset:0 atIndex:0];
-        [enc setBuffer:outBuf   offset:0 atIndex:1];
-        [enc setBytes:&N         length:sizeof(NSUInteger) atIndex:2];
-        [enc setBytes:&M3        length:sizeof(NSUInteger) atIndex:3];
+        [enc setBuffer:coordBuf   offset:0 atIndex:0];
+        [enc setBuffer:outBuf     offset:0 atIndex:1];
+        [enc setBytes:&n_conf_u   length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&n_atoms_u  length:sizeof(uint32_t) atIndex:3];
 
         uint32_t rs = static_cast<uint32_t>(row_start);
         uint32_t re = static_cast<uint32_t>(row_end);
@@ -245,7 +263,7 @@ static bool gpu_pairwise_rmsd_tiled(const float* coords, int n_conf, int n_atoms
         [cmd commit];
         [cmd waitUntilCompleted];
 
-        if (cmd.status == MTLCommandBufferStatusError) {
+        if (cmd.status != MTLCommandBufferStatusCompleted) {
             return false;
         }
 
@@ -254,7 +272,8 @@ static bool gpu_pairwise_rmsd_tiled(const float* coords, int n_conf, int n_atoms
         uint64_t idx = 0;
         for (NSUInteger i = row_start; i < row_end; ++i) {
             for (NSUInteger j = i + 1; j < N; ++j) {
-                float rmsd = sqrtf(raw[idx] * inv_n_atoms);
+                float rmsd_sq = raw[idx] * inv_n_atoms;
+                float rmsd = sqrtf(rmsd_sq > 0.0f ? rmsd_sq : 0.0f);
                 dist_matrix[static_cast<size_t>(i) * N + j] = rmsd;
                 dist_matrix[static_cast<size_t>(j) * N + i] = rmsd;
                 ++idx;
@@ -264,6 +283,7 @@ static bool gpu_pairwise_rmsd_tiled(const float* coords, int n_conf, int n_atoms
     }
 
     return true;
+    } // @autoreleasepool
 }
 
 // ─── Public API ──────────────────────────────────────────────────────────────
@@ -271,14 +291,22 @@ static bool gpu_pairwise_rmsd_tiled(const float* coords, int n_conf, int n_atoms
 bool compute_pairwise_rmsd_metal(const float* coords, int n_conf, int n_atoms,
                                   std::vector<float>& dist_matrix)
 {
-    // Edge cases: N=0 or N=1
+    // Edge cases: N<=0, M<=0, N=1, or null coords
     if (n_conf <= 0) {
         dist_matrix.clear();
         return true; // trivially handled
     }
+    if (n_atoms <= 0) {
+        dist_matrix.assign(static_cast<size_t>(n_conf) * n_conf, 0.0f);
+        return false;
+    }
     if (n_conf == 1) {
         dist_matrix.assign(1, 0.0f);
         return true;
+    }
+    if (!coords) {
+        dist_matrix.assign(static_cast<size_t>(n_conf) * n_conf, 0.0f);
+        return false;
     }
 
     // Check Metal availability
@@ -353,8 +381,16 @@ bool compute_pairwise_rmsd_metal(const float* coords, int n_conf, int n_atoms,
         dist_matrix.clear();
         return false;
     }
+    if (n_atoms <= 0) {
+        dist_matrix.assign(static_cast<size_t>(n_conf) * n_conf, 0.0f);
+        return false;
+    }
     if (n_conf == 1) {
         dist_matrix.assign(1, 0.0f);
+        return false;
+    }
+    if (!coords) {
+        dist_matrix.assign(static_cast<size_t>(n_conf) * n_conf, 0.0f);
         return false;
     }
     cpu_pairwise_rmsd(coords, n_conf, n_atoms, dist_matrix);
