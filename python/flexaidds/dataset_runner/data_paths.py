@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -12,22 +13,51 @@ from .astex_targets import (
     parse_crossdock_entry_id,
 )
 
+# Keep the instrument on the same line as the value. The engine's historical
+# "symmetry corrected" label means Hungarian assignment, not graph symmetry.
 _RMSD_REMARK_RE = re.compile(
-    r"REMARK\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s+RMSD\s+to\s+ref",
+    r"^REMARK\s+(\S+)\s+RMSD\s+to\s+ref\.\s*structure\s*(.*)$", re.IGNORECASE
+)
+_RMSD_LABEL_RE = re.compile(
+    r"^REMARK\s+(rmsd_raw|rmsd_sym|rmsd_hungarian|rmsd_symmcorr|rmsd_spyrmsd)\s*=\s*(\S*)",
     re.IGNORECASE,
 )
-_CF_REMARK_RE = re.compile(r"REMARK\s+CF=([+-]?(?:\d+(?:\.\d*)?|\.\d+))", re.IGNORECASE)
-_CF_APP_REMARK_RE = re.compile(
-    r"REMARK\s+CF\.app=([+-]?(?:\d+(?:\.\d*)?|\.\d+))", re.IGNORECASE
-)
-# The engine writes ``REMARK entropy = <value>`` (lowercase, space-equals; see
-# LIB/BindingMode.cpp, LIB/cluster.cpp). The explicit ``ENTROPY:`` token the
-# parser tests for is never emitted, so without this fallback every pose's
-# entropy_correction silently keeps its 0.0 initialiser -- a parse failure that
-# looks like a measurement. This pattern rescues the value the writer emits.
-_ENTROPY_REMARK_RE = re.compile(
-    r"REMARK\s+entropy\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", re.IGNORECASE
-)
+# Capture the entire token. A padded %8.5f, scientific notation and invalid
+# values must not respectively vanish, lose the exponent or become zero.
+_CF_REMARK_RE = re.compile(r"^REMARK\s+CF\s*=\s*(\S*)", re.IGNORECASE)
+
+
+def record_rmsd(line: str, values: dict[str, float]) -> None:
+    """Collect independent diagnostic channels, leaving missing RMSD unset."""
+    label = _RMSD_LABEL_RE.match(line)
+    human = _RMSD_REMARK_RE.match(line)
+    if label:
+        channel, token = label.groups()
+        channel = {"rmsd_sym": "rmsd_hungarian", "rmsd_spyrmsd": "rmsd_symmcorr"}.get(
+            channel.lower(), channel.lower()
+        )
+    elif human:
+        token, descriptor = human.groups()
+        label_text = descriptor.strip().lower()
+        channel = {
+            "(symmetry corrected)": "rmsd_hungarian",
+            "(no symmetry correction)": "rmsd_raw",
+            "": "legacy",
+        }.get(label_text)
+        if channel is None:
+            return
+    elif re.match(r"^REMARK\s+RMSD:", line, re.IGNORECASE):
+        channel, token = "legacy", line.partition(":")[2].strip().split(" ", 1)[0]
+    else:
+        return
+    try:
+        value = float(token)
+    except ValueError:
+        return
+    if not math.isfinite(value) or value < 0:
+        return
+    if values.setdefault(channel, value) != value:
+        raise ValueError(f"Contradictory {channel} values in pose")
 
 
 def _first_existing(paths: List[Path]) -> Optional[Path]:

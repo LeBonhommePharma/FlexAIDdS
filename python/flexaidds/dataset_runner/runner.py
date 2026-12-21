@@ -65,12 +65,11 @@ except ImportError:
 import numpy as np
 
 from .data_paths import (
-    _CF_APP_REMARK_RE,
     _CF_REMARK_RE,
-    _ENTROPY_REMARK_RE,
-    _RMSD_REMARK_RE,
+    record_rmsd,
     resolve_benchmark_paths,
 )
+from .engine_protocol import EngineProtocol, ProtocolError
 from .metrics import (
     PoseScore,
     bootstrap_ci,
@@ -82,7 +81,6 @@ from .tier1_contract import (
     DEFAULT_ELECTION_OBJECTIVE,
     VALID_RANKING_STATUS,
     assert_election_objective,
-    assert_matrix_pin,
     assert_tier1_roster_lock,
     assert_unregistered_ranking_is_advisory,
     gate_class_for,
@@ -149,7 +147,7 @@ def _is_real_dock_rate_metric(name: str) -> bool:
 
 
 RANKING_OBJECTIVES = ("cf_minus_ts", "legacy_cf_minus_s")
-CHECKPOINT_SCHEMA_VERSION = 2
+CHECKPOINT_SCHEMA_VERSION = 3
 
 
 def _file_sha256(path: Path) -> Optional[str]:
@@ -755,6 +753,7 @@ class DatasetResult:
     # they are process-level and identical across entries of a run).
     early_exit_params: Dict[str, Any] = field(default_factory=dict)
     inconclusive_metrics: List[str] = field(default_factory=list)
+    entry_errors: Dict[str, str] = field(default_factory=dict)
     # Freshly executed observations; resumed observations are restored and
     # judged by the same quality and completeness gates as fresh observations.
     newly_executed: int = 0
@@ -876,6 +875,7 @@ class DatasetResult:
             "early_terminations": self.early_terminations,
             "early_exit_params": self.early_exit_params,
             "inconclusive_metrics": self.inconclusive_metrics,
+            "entry_errors": self.entry_errors,
             "newly_executed": self.newly_executed,
             "resumed": self.resumed,
             "observation_roster": self.observation_roster,
@@ -1137,6 +1137,7 @@ class BenchmarkReport:
                 dry_run=bool(d.get("dry_run", False)),
                 metrics_note=str(d.get("metrics_note", "") or ""),
                 grand_summary=d.get("grand_summary", {}) or {},
+                entry_errors=d.get("entry_errors", {}) or {},
                 output_dir=d.get("output_dir", ""),
             )
             ds_results.append(dr)
@@ -1703,7 +1704,6 @@ class DatasetRunner:
 
         # Store original requested temp for reference; effective is per-dataset
         self._requested_temperature = temperature
-        self.command_line: Optional[str] = None  # set by CLI for full provenance
 
         # #326 liveness gate: FlexAID non-zero exits are recorded here (under a
         # lock, since entries dispatch across a local thread pool) so a crashed
@@ -1821,7 +1821,8 @@ class DatasetRunner:
         ligand_paths: List[Path],
         structural_state: str = "holo",
         with_entropy: bool = True,
-        conc_M: float = 1.0,  # P3
+        conc_M: float = 1.0,
+        protocol: Optional[EngineProtocol] = None,
     ) -> List[PoseScore]:
         """Run FlexAIDdS on one target and return scored poses.
 
@@ -1840,18 +1841,12 @@ class DatasetRunner:
         if self.dry_run:
             return self._synthetic_poses(target_id, ligand_paths, structural_state, self.ranking_objective)
 
-        try:
-            return self._run_flexaid(
-                target_id,
-                receptor_path,
-                ligand_paths,
-                structural_state,
-                with_entropy,
-                conc_M=conc_M,
-            )
-        except Exception as exc:
-            logger.error("Docking failed for %s: %s", target_id, exc)
-            return []
+        # The per-entry dispatcher persists exceptions as failed observations.
+        # Do not erase a protocol mismatch by treating it as an empty library.
+        return self._run_flexaid(
+            target_id, receptor_path, ligand_paths, structural_state,
+            with_entropy, conc_M=conc_M, protocol=protocol,
+        )
 
     def _run_flexaid(
         self,
@@ -1860,11 +1855,13 @@ class DatasetRunner:
         ligand_paths: List[Path],
         structural_state: str,
         with_entropy: bool,
-        conc_M: float = 1.0,  # P3
+        conc_M: float = 1.0,
+        protocol: Optional[EngineProtocol] = None,
     ) -> List[PoseScore]:
         """Invoke the FlexAID binary and parse output poses."""
         poses: List[PoseScore] = []
 
+        protocol = protocol or EngineProtocol.resolve(self.binary, self.temperature)
         for ligand_path in ligand_paths:
             ligand_id = ligand_path.stem
 
@@ -1872,6 +1869,7 @@ class DatasetRunner:
                 tmp_path = Path(tmp)
 
                 sub_env = os.environ.copy()
+                launch_args = protocol.prepare(tmp_path, sub_env)
                 sub_env["OMP_NUM_THREADS"] = str(self.omp_threads)
                 # Disable early termination (stagnation/entropy) during benchmarking
                 # so the *full* configured generation budget is always consumed.
@@ -1896,7 +1894,8 @@ class DatasetRunner:
                     # Direct CLI: <receptor> <ligand> -o prefix  (binary auto-detects files)
                     # Write outputs as flexaid_*.pdb so parser glob *.pdb catches them.
                     result = subprocess.run(
-                        [self.binary, str(receptor_path), str(ligand_path), "-o", "flexaid", "--conc", str(conc_M)],
+                        [self.binary, str(receptor_path), str(ligand_path), "-o", "flexaid",
+                         *launch_args, "--conc", str(conc_M)],
                         capture_output=True,
                         text=True,
                         timeout=self.entry_timeout_seconds,
@@ -1982,6 +1981,7 @@ class DatasetRunner:
                     )
                     if result.stderr:
                         logger.debug("stderr: %s", result.stderr[:500])
+                    continue
                 parsed = self._parse_flexaid_output(
                     tmp_path,
                     target_id,
@@ -1998,8 +1998,6 @@ class DatasetRunner:
                     self._preserve_pose_pdbs(
                         tmp_path, target_id, ligand_id, structural_state
                     )
-                # P3: capture grand log_Z from [GRAND] stdout (emitted by C++ cluster hook when --conc used)
-                grand_log_z = None
                 # Early-termination evidence from engine stdout (otherwise discarded).
                 early_term = parse_early_termination(result.stdout or "")
                 with self._crash_lock:
@@ -2012,16 +2010,19 @@ class DatasetRunner:
                         target_id, ligand_id, early_term.get("reason"),
                         early_term.get("generation") or early_term.get("last_generation"),
                     )
-                if result.stdout:
-                    for line in result.stdout.splitlines():
-                        if '[GRAND]' in line and 'log_Z=' in line:
-                            try:
-                                grand_log_z = float(line.split('log_Z=')[1].split()[0])
-                            except Exception:
-                                pass
-                if grand_log_z is not None:
-                    for p in parsed:
-                        p.ensemble_log_Z = grand_log_z
+                if parsed:
+                    log_z = protocol.verify(result.stdout or "", conc_M)
+                    for pose in parsed:
+                        if pose.temperature is not None and pose.temperature != protocol.temperature_K:
+                            raise ProtocolError(
+                                f"Emitted pose temperature {pose.temperature} K disagrees with "
+                                f"the resolved {protocol.temperature_K} K for {target_id}/{ligand_id}"
+                            )
+                        # This is the verified engine T, never an assumed default.
+                        pose.temperature = protocol.temperature_K
+                        # Only a successful, nonempty global-ensemble witness may
+                        # supply the partition used by the competitive model.
+                        pose.ensemble_log_Z = log_z
                 poses.extend(parsed)
 
         return poses
@@ -2172,8 +2173,8 @@ class DatasetRunner:
                 )
 
         for rank, pdb_path in enumerate(pdb_files, start=1):
-            rmsd = -1.0
-            enthalpy_score = 0.0
+            rmsds: Dict[str, float] = {}
+            enthalpy_score: Optional[float] = None
             entropy_correction = 0.0
             entropy: Optional[float] = None
             temperature: Optional[float] = None
@@ -2193,9 +2194,8 @@ class DatasetRunner:
                 for line in lines:
                     if not line.startswith("REMARK"):
                         continue
-                    if "RMSD:" in line:
-                        rmsd = _parse_remark_float(line, "RMSD:")
-                    elif "CF_SCORE:" in line:
+                    record_rmsd(line, rmsds)
+                    if "CF_SCORE:" in line:
                         enthalpy_score = _parse_remark_float(line, "CF_SCORE:")
                     elif "ENTROPY:" in line:
                         entropy = _parse_remark_float(line, "ENTROPY:")
@@ -2208,23 +2208,13 @@ class DatasetRunner:
                     elif re.match(r"REMARK\s+binding_mode\s*=", line):
                         binding_mode_id = int(line.split("=", 1)[1].strip())
                     elif "ENSEMBLE_LOG_Z:" in line or "GRAND_LOG_Z:" in line:
-                        try:
-                            grand_log_z = float( line.split(":")[-1].strip() )
-                        except:
-                            pass
+                        grand_log_z = float(line.split(":")[-1].strip())
+                        if not math.isfinite(grand_log_z):
+                            raise ValueError("Invalid ensemble log_Z")
                     else:
-                        m = _RMSD_REMARK_RE.search(line)
-                        if m:
-                            rmsd = float(m.group(1))
-                        m = _CF_REMARK_RE.search(line)
-                        if m and enthalpy_score == 0.0:
-                            enthalpy_score = float(m.group(1))
-                        m = _CF_APP_REMARK_RE.search(line)
-                        if m and enthalpy_score == 0.0:
-                            enthalpy_score = float(m.group(1))
-                        m = _ENTROPY_REMARK_RE.search(line)
-                        if m and entropy is None:
-                            entropy = float(m.group(1))
+                        cf = _CF_REMARK_RE.match(line)
+                        if cf:
+                            enthalpy_score = float(cf.group(1))
                         for label in ("entropy", "temperature", "enthalpy", "proxy_free_energy", "free_energy", "soft_beta_G"):
                             match = re.match(rf"REMARK\s+{label}\s*=\s*(\S+)", line)
                             if match:
@@ -2240,6 +2230,9 @@ class DatasetRunner:
                                 else:
                                     generator_score = value
 
+                # The CI diagnostic is positional. Hungarian and graph values
+                # are retained separately and never substituted for this gate.
+                rmsd = rmsds.get("rmsd_raw", rmsds.get("legacy", -1.0))
                 if rmsd < 0.0 and ref_coords is not None:
                     rmsd = _pose_rmsd_vs_reference(
                         pdb_path, ref_coords, ref_elements, mismatches)
@@ -2250,6 +2243,8 @@ class DatasetRunner:
             # S is emitted in score units / K. A nonzero S without its own
             # emitted T has no dimensionally valid correction; never borrow
             # the CLI default or silently drop that pose from the election.
+            if enthalpy_score is None or not math.isfinite(enthalpy_score):
+                raise ValueError(f"Missing or nonfinite CF score in {pdb_path}")
             if entropy is not None and not math.isfinite(entropy):
                 raise ValueError(f"Nonfinite entropy in {pdb_path}")
             if temperature is not None and (not math.isfinite(temperature) or temperature <= 0):
@@ -2268,6 +2263,9 @@ class DatasetRunner:
                     ligand_id=ligand_id,
                     pose_rank=generator_rank,
                     rmsd=rmsd,
+                    rmsd_raw=rmsds.get("rmsd_raw"),
+                    rmsd_hungarian=rmsds.get("rmsd_hungarian"),
+                    rmsd_symmcorr=rmsds.get("rmsd_symmcorr"),
                     enthalpy_score=enthalpy_score,
                     entropy_correction=entropy_correction,
                     total_score=total_score,
@@ -2372,17 +2370,11 @@ class DatasetRunner:
         assert_election_objective(
             config, getattr(self, "ranking_objective", DEFAULT_ELECTION_OBJECTIVE)
         )
-        if (
-            not self.dry_run
-            and str(getattr(config, "matrix_pin_md5", "") or "").strip()
-        ):
-            assert_matrix_pin(
-                binary=self.binary,
-                expected_md5=config.matrix_pin_md5,
-                dry_run=self.dry_run,
-            )
         slug = config.slug
         eff_temp = self._effective_temperature(slug)
+        protocol = None if self.dry_run else EngineProtocol.resolve(
+            self.binary, eff_temp, config.matrix_pin_md5,
+        )
         if slug in THERMO_DATASETS and eff_temp != self.temperature:
             logger.info(
                 "ITC/thermo dataset %s: auto-forcing temperature=%.1f K "
@@ -2441,7 +2433,7 @@ class DatasetRunner:
             return dr
 
         # --- NEW: Per-entry resume + individual processing automation ---
-        self._checkpoint_protocol = self._protocol_provenance(config, tier)
+        self._checkpoint_protocol = self._protocol_provenance(config, tier, protocol)
         self._checkpoint_protocol["observation_roster"] = [list(item) for item in scheduled_items]
         self._checkpoint_protocol["expected_target_manifest"] = manifest_identity
         cached_results: Dict[Tuple[str, str], TargetResult] = {}
@@ -2563,7 +2555,7 @@ class DatasetRunner:
                     receptor or Path("/dev/null"),
                     ligands or [Path(f"{target_id}.mol2")],
                     structural_state=state,
-                    conc_M=eff_conc,
+                    conc_M=eff_conc, protocol=protocol,
                 )
 
                 elapsed = time.monotonic() - t_start
@@ -2767,6 +2759,10 @@ class DatasetRunner:
             failed.extend(target for target in targets if target.casefold() not in {tid.casefold() for tid in scheduled_targets})
             dr.targets_completed = completed
             dr.targets_failed = failed
+            dr.entry_errors = {
+                f"{tid}/{state}": error for tid, state, _, _, error in results
+                if error.startswith("EXCEPTION:")
+            }
             dr.flexaid_crashes = crashes
             dr.entry_exit_codes = exit_codes
             dr.entry_timeouts = timeouts
@@ -3004,12 +3000,18 @@ class DatasetRunner:
         safe_id = target_id.replace("/", "_")
         return self._entry_results_dir(config, tier) / f"{safe_id}_{structural_state}.json"
 
-    def _protocol_provenance(self, config: DatasetConfig, tier: int) -> Dict[str, Any]:
+    def _protocol_provenance(
+        self, config: DatasetConfig, tier: int, protocol: Optional[EngineProtocol] = None,
+    ) -> Dict[str, Any]:
         """Identity of the observation/scorer protocol, separate from verdicts.
 
         Baselines may be re-evaluated without redocking. Changed inputs, engine,
         scoring objective or runtime knobs require a new result namespace.
         """
+        if protocol is None and not self.dry_run:
+            protocol = EngineProtocol.resolve(
+                self.binary, self._effective_temperature(config.slug), config.matrix_pin_md5,
+            )
         spec = asdict(config)
         for key in ("expected_baselines", "published_baselines", "published_source", "baseline_tolerance", "metrics"):
             spec.pop(key, None)
@@ -3025,12 +3027,16 @@ class DatasetRunner:
             "git_sha": _git_sha(self.repo_root),
             "binary": self._resolve_binary(),
             "binary_sha256": _file_sha256(Path(self._resolve_binary())),
+            "requested_temperature": self.temperature,
             "temperature": self._effective_temperature(config.slug),
+            "matrix_path": str(protocol.matrix_path) if protocol else None,
+            "matrix_md5": protocol.matrix_md5 if protocol else None,
+            "default_conc_M": self.default_conc_M,
             "ranking_objective": self.ranking_objective,
             "omp_threads": self.omp_threads,
             "scorer_source_sha256": {
                 name: _file_sha256(Path(__file__).with_name(name))
-                for name in ("runner.py", "metrics.py", "data_paths.py")
+                for name in ("runner.py", "metrics.py", "data_paths.py", "engine_protocol.py")
             },
             "entry_timeout_seconds": self.entry_timeout_seconds,
             "dry_run": self.dry_run,
@@ -3142,6 +3148,9 @@ class DatasetRunner:
                 identities.add(identity)
                 if not all(math.isfinite(value) for value in (pose.rmsd, pose.enthalpy_score, pose.entropy_correction, pose.total_score)):
                     raise ValueError("cached pose contains a nonfinite score or RMSD")
+                if (not self.dry_run and pose.temperature is not None
+                        and pose.temperature != expected["protocol"]["temperature"]):
+                    raise ValueError("cached pose temperature differs from the engine protocol")
                 if pose.entropy is not None:
                     if not math.isfinite(pose.entropy) or (pose.entropy and pose.temperature is None):
                         raise ValueError("cached entropy lacks valid temperature provenance")
@@ -3341,9 +3350,12 @@ def _parse_remark_float(line: str, key: str) -> float:
     """Extract a float value following ``key`` in a REMARK line."""
     try:
         idx = line.index(key) + len(key)
-        return float(line[idx:].split()[0])
-    except (ValueError, IndexError):
-        return 0.0
+        value = float(line[idx:].split()[0])
+    except (ValueError, IndexError) as exc:
+        raise ValueError(f"Malformed REMARK {key}") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"Nonfinite REMARK {key}")
+    return value
 
 
 def _is_initial_pose_file(pdb_path: Path) -> bool:

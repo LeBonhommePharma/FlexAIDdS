@@ -69,6 +69,11 @@ class PoseScore:
     ranking_objective: str = "cf_minus_ts"
     emitted_total_score: Optional[float] = None
     binding_mode_id: Optional[int] = None  # cluster identity; not output rank
+    # Preserve measurement identity even when several instruments report the same pose.
+    rmsd_raw: Optional[float] = None
+    rmsd_hungarian: Optional[float] = None
+    rmsd_symmcorr: Optional[float] = None
+    competition_set: str = ""
 
 
 def rmsd_is_success(rmsd: float, threshold: float = 2.0) -> bool:

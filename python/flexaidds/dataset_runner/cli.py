@@ -278,6 +278,10 @@ def _benchmark_inconclusive_reasons(datasets) -> list[str]:
         if executed is None:  # tolerate objects predating the field
             executed = len(dr.targets_completed) + len(dr.targets_failed)
         resumed = getattr(dr, "resumed", 0)
+        # A second target with valid poses cannot certify a rejected protocol.
+        errors = getattr(dr, "entry_errors", {}) or {}
+        if errors:
+            reasons.append(f"{slug}: invalid observations — " + ", ".join(sorted(errors)[:5]))
         # 1. Liveness — every FlexAID invocation must exit 0.
         if dr.flexaid_crashes > 0:
             # Same science verdict for every failure class (a crash is a crash
@@ -360,22 +364,10 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["FLEXAIDDS_BENCHMARK_DATA"] = args.data_dir
 
     # Import early for thermo constants and runner
-    from .runner import DatasetRunner, BenchmarkReport, _git_sha, _runner_info, THERMO_DATASETS
+    from .runner import DatasetRunner, BenchmarkReport, _git_sha, _runner_info
 
-    # -------------------------------------------------------------------------
-    # Bulletproof ITC/thermo mode (handoff + validation prompt)
-    # - Auto-force 298 K for itc187 / bindingdb_itc / scorpio (and sequences)
-    # - Will be further restricted in runner for metrics + provenance
-    # -------------------------------------------------------------------------
-    if args.dataset:
-        slugs = {s.strip().lower() for s in args.dataset.split(",")}
-        if slugs & THERMO_DATASETS and args.temperature == 300.0:
-            logger.info(
-                "ITC/thermo dataset(s) %s detected — forcing --temperature 298.0 (reproducible as fuck)",
-                args.dataset,
-            )
-            args.temperature = 298.0
-
+    # Preserve the user's request. DatasetRunner resolves and records each
+    # dataset's effective temperature (including the ITC override) separately.
     full_command = " ".join(shlex.quote(x) for x in sys.argv)
     runner_kwargs = dict(
         results_dir=args.results_dir,
