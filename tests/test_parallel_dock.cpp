@@ -18,6 +18,7 @@
 #include "../LIB/SerialRegionExecution.h"
 #include "../LIB/RegionScoringWorkspace.h"
 #include "../LIB/GridDecomposer.h"
+#include "../LIB/ParallelDock.h"
 #include "../LIB/SharedPosePool.h"
 #include "../LIB/statmech.h"
 
@@ -381,6 +382,29 @@ TEST(ParallelDockWorkspace, AtomCopyIncludesLastOneBasedAtom) {
     EXPECT_EQ(dropped.back().number, 102) << "assign(..., atm_cnt) stops at atoms[atm_cnt-1]";
     EXPECT_EQ(kept[atm_cnt].number, 103);
     EXPECT_FLOAT_EQ(kept[atm_cnt].coor[0], 42.0f);
+}
+
+TEST(ParallelDockWorkspace, SubgridTranslationLimitsPreserveFullResolution) {
+    double min_par = 0.0, max_par = 0.0, del_par = 0.0;
+
+    compute_subgrid_translation_limits(500, min_par, max_par, del_par);
+    EXPECT_DOUBLE_EQ(min_par, 1.0);
+    EXPECT_DOUBLE_EQ(max_par, 499.0);
+    EXPECT_DOUBLE_EQ(del_par, 1.0);
+    // 499 discrete grid indices [1..499], not 2 collapsed endpoints
+    const int n_points = static_cast<int>((max_par - min_par) / del_par) + 1;
+    EXPECT_EQ(n_points, 499);
+
+    // Degenerate edge cases: sub_num_grd = 1 and 2
+    compute_subgrid_translation_limits(2, min_par, max_par, del_par);
+    EXPECT_DOUBLE_EQ(min_par, 1.0);
+    EXPECT_DOUBLE_EQ(max_par, 1.0);
+    EXPECT_DOUBLE_EQ(del_par, 1.0);
+
+    compute_subgrid_translation_limits(1, min_par, max_par, del_par);
+    EXPECT_DOUBLE_EQ(min_par, 1.0);
+    EXPECT_DOUBLE_EQ(max_par, 1.0);
+    EXPECT_DOUBLE_EQ(del_par, 1.0);
 }
 
 // ============================================================================

@@ -167,10 +167,9 @@ RegionResult ParallelDockManager::run_region(
     std::vector<int>    sub_map_par(ws.fa.map_opt_par, ws.fa.map_opt_par + npar);
 
     // Gene[0] = translation: restrict to this subgrid's valid range [1, sub_num_grd-1]
-    sub_min_par[0] = 1.0;
-    sub_max_par[0] = static_cast<double>(sub_num_grd - 1);
-    sub_del_par[0] = sub_max_par[0] - sub_min_par[0];
-    if (sub_del_par[0] <= 0.0) sub_del_par[0] = 1.0;  // guard: degenerate region
+    // with unit grid-index step so set_gene_lim() preserves full subgrid resolution.
+    compute_subgrid_translation_limits(
+        sub_num_grd, sub_min_par[0], sub_max_par[0], sub_del_par[0]);
 
     ws.fa.min_opt_par = sub_min_par.data();
     ws.fa.max_opt_par = sub_max_par.data();

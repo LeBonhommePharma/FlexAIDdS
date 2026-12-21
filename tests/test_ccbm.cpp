@@ -423,7 +423,71 @@ TEST_F(CCBMTest, MutualInformationIndependentVariables) {
         }
     }
     double MI = mode.ligand_receptor_mutual_information();
-    EXPECT_NEAR(MI, 0.0, EPS_LOOSE);
+    EXPECT_NEAR(MI, 0.0, EPS);
+}
+
+TEST_F(CCBMTest, MutualInformationGeometryIndependentIsZero) {
+    // 3 models × 2 distinct vPose geometries with unique chrom_indexes 0..5
+    // and identical energies → MI = 0, S_L = kB*ln(2), S_R = kB*ln(3), S_total = kB*ln(6)
+    const std::vector<std::vector<float>> geoms = {
+        {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+        {5.0f, 0.0f, 0.0f, 6.0f, 0.0f, 0.0f},
+    };
+    BindingMode mode(test_population);
+    int idx = 0;
+    for (int r = 0; r < 3; ++r) {
+        for (int g = 0; g < 2; ++g) {
+            mock_chroms[idx].app_evalue = -10.0;
+            Pose p(&mock_chroms[idx], idx, 0, 0.0f, static_cast<uint>(TEMP), geoms[g]);
+            p.CF = -10.0;
+            p.model_index = r;
+            p.receptor_strain = 0.0;
+            p.model_coords = nullptr;
+            mode.add_Pose(p);
+            ++idx;
+        }
+    }
+
+    const double MI = mode.ligand_receptor_mutual_information();
+    const auto ed = mode.decompose_entropy();
+
+    EXPECT_NEAR(MI, 0.0, EPS);
+    EXPECT_NEAR(ed.I_mutual, 0.0, EPS);
+    EXPECT_NEAR(ed.S_ligand, kB * std::log(2.0), EPS);
+    EXPECT_NEAR(ed.S_receptor, kB * std::log(3.0), EPS);
+    EXPECT_NEAR(ed.S_total, kB * std::log(6.0), EPS);
+}
+
+TEST_F(CCBMTest, MutualInformationGeometryInducedFitCoupled) {
+    // 2 models × 2 distinct vPose geometries with unique chrom_indexes 0..3;
+    // diagonal energies -20.0, off-diagonal 0.0 → perfect coupling:
+    // MI ≈ kB*ln(2) and S_total == S_L + S_R - MI
+    const std::vector<std::vector<float>> geoms = {
+        {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+        {5.0f, 0.0f, 0.0f, 6.0f, 0.0f, 0.0f},
+    };
+    BindingMode mode(test_population);
+    int idx = 0;
+    for (int r = 0; r < 2; ++r) {
+        for (int g = 0; g < 2; ++g) {
+            const double energy = (r == g) ? -20.0 : 0.0;
+            mock_chroms[idx].app_evalue = energy;
+            Pose p(&mock_chroms[idx], idx, 0, 0.0f, static_cast<uint>(TEMP), geoms[g]);
+            p.CF = energy;
+            p.model_index = r;
+            p.receptor_strain = 0.0;
+            p.model_coords = nullptr;
+            mode.add_Pose(p);
+            ++idx;
+        }
+    }
+
+    const double MI = mode.ligand_receptor_mutual_information();
+    const auto ed = mode.decompose_entropy();
+
+    EXPECT_NEAR(MI, kB * std::log(2.0), EPS);
+    EXPECT_NEAR(ed.I_mutual, MI, EPS);
+    EXPECT_NEAR(ed.S_total, ed.S_ligand + ed.S_receptor - ed.I_mutual, EPS);
 }
 
 // ===========================================================================
