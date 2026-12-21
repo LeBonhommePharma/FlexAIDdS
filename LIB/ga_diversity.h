@@ -18,6 +18,7 @@
 
 // Requires gaboom.h to be included first (for chromosome, genlim types)
 #include "gaboom.h"
+#include "flexaid_exception.h"
 
 namespace ga_diversity {
 
@@ -93,34 +94,61 @@ inline DiversityMetrics compute_diversity(
     return result;
 }
 
-// Apply catastrophic mutation to the worst-fitness fraction of the population.
-// Randomly re-initializes genes for the selected individuals within their
-// gene limit bounds.
-inline void catastrophic_mutation(
-    chromosome* pop,
-    int num_chrom,
-    int num_genes,
-    const genlim* gene_lim,
-    double fraction,
-    std::mt19937& rng)
+// The population is sorted best first. Count the affected tail once and
+// clamp before narrowing, including out-of-range configuration values.
+inline int rescue_count(int count, double fraction) {
+    if (count <= 0 || !(fraction > 0)) return 0;
+    return fraction >= 1 ? count : static_cast<int>(std::ceil(fraction * count));
+}
+
+// Sample legal IC bins and encode their centers on the same positive 31-bit
+// grid as genetoic(). The upper endpoint is exclusive for periodic genes.
+// genlim::nbin can be fractional, so also respect the physical IC bounds.
+inline void catastrophic_mutation(chromosome* pop, int num_chrom, int num_genes,
+                                  const genlim* limits, double fraction, std::mt19937& rng)
 {
-    if (num_chrom <= 0 || fraction <= 0.0) return;
-
-    // Population is assumed to be sorted by fitness (best first).
-    // Mutate the bottom fraction (worst fitness individuals).
-    int n_mutate = static_cast<int>(std::ceil(fraction * num_chrom));
-    if (n_mutate > num_chrom) n_mutate = num_chrom;
-
-    int start = num_chrom - n_mutate;
-
+    const int start = num_chrom - rescue_count(num_chrom, fraction);
+    constexpr double domain = static_cast<double>(MAX_RANDOM_VALUE) + 1;
     for (int c = start; c < num_chrom; ++c) {
         for (int g = 0; g < num_genes; ++g) {
-            double gmin = gene_lim[g].min;
-            double gmax = gene_lim[g].max;
-            std::uniform_real_distribution<double> dist(gmin, gmax);
+            const auto& lim = limits[g];
+            auto& locus = pop[c].genes[g];
+            if (lim.min == lim.max && std::isfinite(lim.min)) {
+                locus = {0, lim.min};
+                continue;
+            }
+            if (!(lim.min < lim.max && lim.del > 0 && lim.bin > 0 &&
+                  std::isfinite(lim.max - lim.min) && std::isfinite(lim.del) &&
+                  std::isfinite(lim.bin) && lim.nbin >= 1 && lim.nbin <= domain))
+                throw FlexAIDException("Invalid rescue gene limits", 2);
+            int last = static_cast<int>(std::min(
+                std::floor((lim.max - lim.min) / lim.del), std::ceil(lim.nbin) - 1));
+            if (lim.min + last * lim.del > lim.max) --last;
+            const int bin = std::uniform_int_distribution<int>(0, last)(rng);
+            const double center = (bin + 0.5) * lim.bin;
+            const auto code = static_cast<int32_t>(std::min(domain - 1, center * domain));
+            // For very narrow or inconsistent bins never silently encode a
+            // different phenotype from the one that will be evaluated.
+            if (bin > 0 && code / domain <= bin * lim.bin)
+                throw FlexAIDException("Unrepresentable rescue gene bin", 2);
+            locus = {code, lim.min + bin * lim.del};
+        }
+        pop[c].status = 'r';
+    }
+}
+
+// Replay only. This preserves both the old continuous draws and stale integer
+// genes until the gated search change has passed the accuracy and parity gates.
+inline void legacy_catastrophic_mutation(chromosome* pop, int num_chrom, int num_genes,
+                                         const genlim* limits, double fraction, std::mt19937& rng)
+{
+    const int start = num_chrom - rescue_count(num_chrom, fraction);
+    for (int c = start; c < num_chrom; ++c) {
+        for (int g = 0; g < num_genes; ++g) {
+            std::uniform_real_distribution<double> dist(limits[g].min, limits[g].max);
             pop[c].genes[g].to_ic = dist(rng);
         }
-        pop[c].status = 'r'; // mark as requiring re-evaluation
+        pop[c].status = 'r';
     }
 }
 

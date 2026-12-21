@@ -614,6 +614,75 @@ TEST_F(GaReproduction, ExactKeysCompareDecodedBinsIncludingNegativeValues) {
     EXPECT_TRUE(proposals.accept(&negative, 2, "test"));
 }
 
+TEST_F(GaReproduction, RescuedGenesAreScoredAndInheritedBeforeAnotherGeneration) {
+    std::mt19937 rng(12345);
+    auto* pop = storage.population;
+    for (int i = 0; i < gb.num_chrom; ++i)
+        pop[i].fitnes = -1;
+    ga_diversity::catastrophic_mutation(pop, gb.num_chrom, 1, &limit, 0.5, rng);
+    for (int i = 0; i < gb.num_chrom; ++i) {
+        EXPECT_EQ(pop[i].status, i < 4 ? 'n' : 'r');
+        EXPECT_DOUBLE_EQ(genetoic(&limit, pop[i].genes[0].to_int32), pop[i].genes[0].to_ic);
+    }
+    const auto previous_gen = context.gen_id;
+    population_target_calls = 0;
+    calculate_fitness(fa.get(), &gb, &vc, pop, &limit, atoms, residues, nullptr,
+                      gb.fitness_model, gb.num_chrom, 0, population_scheduling_target,
+                      context, /*refresh_selection=*/true);
+    EXPECT_EQ(context.gen_id, previous_gen);
+    EXPECT_EQ(population_target_calls.load(), 4);
+    EXPECT_DOUBLE_EQ(gb.fit_max, 8);
+    EXPECT_DOUBLE_EQ(gb.fit_avg, 4.5);
+    std::vector<int32_t> parents;
+    for (int i = 0; i < gb.num_chrom; ++i) {
+        EXPECT_EQ(pop[i].status, 'n');
+        EXPECT_DOUBLE_EQ(pop[i].fitnes, gb.num_chrom - i);
+        EXPECT_NEAR(pop[i].evalue, pop[i].genes[0].to_ic, 0.101);
+        parents.push_back(pop[i].genes[0].to_int32);
+    }
+    advance(); // crossover and mutation both disabled
+    EXPECT_EQ(context.gen_id, previous_gen + 1);
+    for (int i = gb.num_chrom; i < gb.num_chrom + gb.ssnum; ++i) {
+        const auto& locus = pop[i].genes[0];
+        EXPECT_NE(std::find(parents.begin(), parents.end(), locus.to_int32), parents.end());
+        EXPECT_DOUBLE_EQ(genetoic(&limit, locus.to_int32), locus.to_ic);
+        EXPECT_NEAR(pop[i].evalue, locus.to_ic, 0.101);
+    }
+}
+
+TEST_F(GaReproduction, RescueGridRoundTripsAndLegacyReplayRetainsDrawOrder) {
+    auto* pop = storage.population;
+    std::mt19937 rng(17), reference(17);
+    std::uniform_real_distribution<double> legacy(limit.min, limit.max);
+    const auto original = pop[6].genes[0].to_int32;
+    ga_diversity::legacy_catastrophic_mutation(pop, gb.num_chrom, 1, &limit, 0.25, rng);
+    EXPECT_EQ(pop[6].genes[0].to_int32, original);
+    EXPECT_DOUBLE_EQ(pop[6].genes[0].to_ic, legacy(reference));
+    EXPECT_DOUBLE_EQ(pop[7].genes[0].to_ic, legacy(reference));
+    EXPECT_EQ(rng(), reference());
+
+    for (double step : {0.1, 0.7, 1.0, 4.0}) {
+        limit.min = -19;
+        limit.max = 19;
+        limit.del = step;
+        limit.map = 1;
+        set_bins(&limit, 1);
+        for (int r = 0; r < 100; ++r) {
+            ga_diversity::catastrophic_mutation(pop, gb.num_chrom, 1, &limit, 1, rng);
+            for (int i = 0; i < gb.num_chrom; ++i) {
+                const auto& locus = pop[i].genes[0];
+                EXPECT_GE(locus.to_ic, limit.min);
+                EXPECT_LE(locus.to_ic, limit.max);
+                EXPECT_GE(locus.to_int32, 0);
+                EXPECT_DOUBLE_EQ(genetoic(&limit, locus.to_int32), locus.to_ic);
+            }
+        }
+    }
+    limit.bin = 0;
+    EXPECT_THROW(ga_diversity::catastrophic_mutation(pop, 8, 1, &limit, 1, rng),
+                 FlexAIDException);
+}
+
 TEST_F(GaReproduction, SteadyNeverAliasesParentAndOffspringStorage) {
     for (int generation = 0; generation < 3; ++generation) {
         advance();

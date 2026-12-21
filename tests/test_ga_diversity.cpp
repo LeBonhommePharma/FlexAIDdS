@@ -17,7 +17,7 @@ protected:
 
     chromosome pop[NUM_CHROM];
     gene gene_storage[NUM_CHROM][NUM_GENES];
-    genlim gene_lim[NUM_GENES];
+    genlim gene_lim[NUM_GENES]{};
 
     void SetUp() override {
         for (int c = 0; c < NUM_CHROM; ++c) {
@@ -27,6 +27,9 @@ protected:
         for (int g = 0; g < NUM_GENES; ++g) {
             gene_lim[g].min = 0.0;
             gene_lim[g].max = 10.0;
+            gene_lim[g].del = 1;
+            gene_lim[g].nbin = 11;
+            gene_lim[g].bin = 1.0 / 11;
         }
     }
 

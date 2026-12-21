@@ -192,11 +192,7 @@ static int count_receptor_chains(FA_Global* FA, const resid* residue,
     return seen.empty() ? 1 : static_cast<int>(seen.size());
 }
 
-// Forward declarations for functions defined later in this file
-void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chrom, const genlim* gene_lim,
-                       atom* atoms,resid* residue,gridpoint* cleftgrid,char method[], int pop_size, int print,
-                       cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
-                       GAContext& ctx);
+
 
 /***********************************************************************/
 /* 1         2         3         4         5         6          */
@@ -717,6 +713,19 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	const auto search_start = std::chrono::steady_clock::now();
 	const auto search_evals_start = flexaids_eval_count();
 	const char* stop_reason = "max_generations";
+	bool warned_legacy_rescue = false;
+	auto refresh_rescued_population = [&]() {
+		if (guard) guard->reset_history();
+		if (proto.rescue_sync) {
+			calculate_fitness(FA, GB, VC, *chrom, *gene_lim, atoms, residue, *cleftgrid,
+			                  GB->fitness_model, GB->num_chrom, 0, target, *ctx,
+			                  /*refresh_selection=*/true);
+		} else if (!warned_legacy_rescue) {
+			warned_legacy_rescue = true;
+			fprintf(stderr, "[GA-RESCUE] Legacy rescue may inherit stale genes or selection "
+			        "weights. Set FLEXAIDDS_RESCUE_SYNC=1 to synchronize before selection.\n");
+		}
+	};
 	for(i=0;i<GB->max_generations;i++)
 	{
 		///////////////////////////////////////////////////
@@ -989,8 +998,8 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		if (GB->diversity_monitoring &&
 		    ((i + 1) % GB->diversity_check_interval == 0)) {
 			const auto& dm = current_diversity();
-			if (dm.collapse_detected && (i + 1) < GB->max_generations / 2) {
-				if (guard) guard->reset_history();
+			if (dm.collapse_detected && (i + 1) < GB->max_generations / 2 &&
+			    GB->catastrophic_mutation_fraction > 0) {
 				// Only trigger catastrophic mutation in the first half of generations
 				if (flexaids::new_search::basin_reinject_enabled()) {
 					// B: basin-aware reinject — re-randomize worst fraction until
@@ -1006,9 +1015,8 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 					const double sigma = flexaids::new_search::basin_sigma_ang(2.0);
 					const int n_chrom = GB->num_chrom;
 					const int n_genes = GB->num_genes;
-					int n_mutate = static_cast<int>(
-					    std::ceil(GB->catastrophic_mutation_fraction * n_chrom));
-					if (n_mutate > n_chrom) n_mutate = n_chrom;
+					const int n_mutate = ga_diversity::rescue_count(
+					    n_chrom, GB->catastrophic_mutation_fraction);
 					// Sort indices by evalue ascending (best first).
 					std::vector<int> order(static_cast<size_t>(n_chrom));
 					for (int q = 0; q < n_chrom; ++q) order[static_cast<size_t>(q)] = q;
@@ -1067,8 +1075,9 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 					        GB->catastrophic_mutation_count, i + 1, n_mutate, n_accepted,
 					        sigma, dm.allele_entropy, dm.min_gene_entropy);
 				} else {
-					ga_diversity::catastrophic_mutation(
-						*chrom, GB->num_chrom, GB->num_genes, *gene_lim,
+					const auto rescue = proto.rescue_sync ? ga_diversity::catastrophic_mutation
+					                                      : ga_diversity::legacy_catastrophic_mutation;
+					rescue(*chrom, GB->num_chrom, GB->num_genes, *gene_lim,
 						GB->catastrophic_mutation_fraction, rng);
 					GB->catastrophic_mutation_count++;
 					fprintf(stderr, "[DIVERSITY] Catastrophic mutation #%d at gen %d "
@@ -1076,6 +1085,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 					        GB->catastrophic_mutation_count, i + 1,
 					        dm.allele_entropy, dm.min_gene_entropy);
 				}
+				refresh_rescued_population();
 			}
 		}
 
@@ -1101,8 +1111,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		if (GB->boom_inject_interval > 0 && GB->boom_inject_fraction > 0.0 &&
 		    ((i + 1) % GB->boom_inject_interval == 0) && (i + 1) < GB->max_generations) {
 			const int half = GB->num_chrom / 2;
-			int n_inject = (int)(GB->boom_inject_fraction * (double)half);
-			if (n_inject > half) n_inject = half;
+			const int n_inject = static_cast<int>(std::min(1.0, GB->boom_inject_fraction) * half);
 			if (n_inject > 0) {
 				// Worst n_inject chromosomes by evalue (higher evalue = worse pose).
 				std::vector<int> bidx(GB->num_chrom);
@@ -1123,6 +1132,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 					ccbm_inject_strain(FA, (*chrom)[ci], *gene_lim);
 					(*chrom)[ci].status = 'n';
 				}
+				refresh_rescued_population();
 				GB->boom_inject_count++;
 				fprintf(stderr, "[BOOM] injection #%d at gen %d: re-randomized worst "
 				        "%d/%d chromosomes (fresh random, better half preserved)\n",
@@ -2470,7 +2480,7 @@ static bool selective_invariant_check_enabled()
 void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chrom, const genlim* gene_lim,
                        atom* atoms,resid* residue,gridpoint* cleftgrid,char method[], int pop_size, int print,
                        cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
-                       GAContext& ctx){
+                       GAContext& ctx, bool refresh_selection){
 
 	int& gen_id = ctx.gen_id;
 	int i;
@@ -3753,7 +3763,12 @@ void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chr
 
 	}
 
-	gen_id++;
+	// A pre-selection rescue pass is not an extra generation. The adaptive
+	// mutation/crossover probabilities need statistics from the new weights.
+	if (refresh_selection)
+		fitness_stats(GB, chrom, GB->num_chrom);
+	else
+		++gen_id;
 
 	return;
 }
