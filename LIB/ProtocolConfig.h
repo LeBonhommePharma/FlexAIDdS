@@ -177,6 +177,15 @@ struct ProtocolConfig {
 
     // ── GA engine (gaboom.cpp) ───────────────────────────────────────────
     bool no_sec{false};               ///< FLEXAIDDS_NO_SEC (presence)
+    bool sec_guard{false};  ///< FLEXAIDDS_SEC_GUARD
+    bool rescue_sync{false};  ///< FLEXAIDDS_RESCUE_SYNC
+    bool mutation_31bit{false};  ///< FLEXAIDDS_MUTATION_31BIT
+    bool rng_stream_fix{false};  ///< FLEXAIDDS_RNG_STREAM_FIX
+    bool voronoi_keyed_jitter{false};  ///< FLEXAIDDS_VORONOI_KEYED_JITTER
+    int adaptive_generations{0};  ///< Requested patience. Presence of NO_SEC overrides it.
+    [[nodiscard]] int effective_adaptive_generations() const {
+        return no_sec || adaptive_generations < 1 ? 0 : adaptive_generations;
+    }
     bool benchmark_mode{false};       ///< FLEXAIDDS_BENCHMARK (presence)
     double t_hot{0.0};                ///< FLEXAIDDS_T_HOT (0 = annealing off)
     /// 0 → keep compile-time GA_INSTREAM_INTERVAL; else override (>=1).

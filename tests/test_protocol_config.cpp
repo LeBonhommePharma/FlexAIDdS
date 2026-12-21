@@ -374,6 +374,38 @@ TEST(ProtocolConfig, Chunk2PoseAndBudgetKnobs) {
     EXPECT_TRUE(cfg.benchmark_mode);
 }
 
+TEST(ProtocolConfig, GuardedSearchControlsAreIndependentAndRoundTrip) {
+    ScopedEnv full("FLEXAIDDS_NO_SEC", nullptr);
+    ScopedEnv patience("FLEXAIDDS_ADAPTIVE_GENERATIONS", "50");
+    ScopedEnv sec_guard("FLEXAIDDS_SEC_GUARD", "yes");
+    ScopedEnv rescue_sync("FLEXAIDDS_RESCUE_SYNC", "yes");
+    ScopedEnv mutation_31bit("FLEXAIDDS_MUTATION_31BIT", "yes");
+    ScopedEnv rng_stream_fix("FLEXAIDDS_RNG_STREAM_FIX", "yes");
+    ScopedEnv voronoi_keyed_jitter("FLEXAIDDS_VORONOI_KEYED_JITTER", "yes");
+    const auto cfg = flexaids::ProtocolConfig::from_env();
+    const auto round = flexaids::ProtocolConfig::from_json(cfg.to_json());
+    const auto legacy = flexaids::ProtocolConfig::from_json("{}");
+    EXPECT_FALSE(legacy.sec_guard);
+    EXPECT_TRUE(round.sec_guard);
+    EXPECT_FALSE(legacy.rescue_sync);
+    EXPECT_TRUE(round.rescue_sync);
+    EXPECT_FALSE(legacy.mutation_31bit);
+    EXPECT_TRUE(round.mutation_31bit);
+    EXPECT_FALSE(legacy.rng_stream_fix);
+    EXPECT_TRUE(round.rng_stream_fix);
+    EXPECT_FALSE(legacy.voronoi_keyed_jitter);
+    EXPECT_TRUE(round.voronoi_keyed_jitter);
+    EXPECT_EQ(round.effective_adaptive_generations(), 50);
+    // NO_SEC has always been presence-based, including a literal "0".
+    ScopedEnv fixed("FLEXAIDDS_NO_SEC", "0");
+    const auto capped = flexaids::ProtocolConfig::from_env();
+    EXPECT_TRUE(capped.no_sec);
+    EXPECT_EQ(capped.adaptive_generations, 50);
+    EXPECT_EQ(capped.effective_adaptive_generations(), 0);
+    ScopedEnv no_guard("FLEXAIDDS_SEC_GUARD", "off");
+    EXPECT_FALSE(flexaids::ProtocolConfig::from_env().sec_guard);
+}
+
 TEST(ProtocolConfig, ElectionV135TauOverride) {
     ClearProtocolEnv clear;
     ScopedEnv v135("FLEXAIDDS_ELECTION_V135", "1");

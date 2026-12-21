@@ -335,6 +335,13 @@ ProtocolConfig ProtocolConfig::from_env() {
 
     // gaboom / GA
     cfg.no_sec = env_present_any("FLEXAIDDS_NO_SEC");
+    cfg.sec_guard = flexaids::env_bool("FLEXAIDDS_SEC_GUARD", false);
+    cfg.rescue_sync = flexaids::env_bool("FLEXAIDDS_RESCUE_SYNC", false);
+    cfg.mutation_31bit = flexaids::env_bool("FLEXAIDDS_MUTATION_31BIT", false);
+    cfg.rng_stream_fix = flexaids::env_bool("FLEXAIDDS_RNG_STREAM_FIX", false);
+    cfg.voronoi_keyed_jitter = flexaids::env_bool("FLEXAIDDS_VORONOI_KEYED_JITTER", false);
+    if (auto n = env_opt_int("FLEXAIDDS_ADAPTIVE_GENERATIONS"))
+        cfg.adaptive_generations = std::max(0, *n);
     cfg.benchmark_mode = env_present_any("FLEXAIDDS_BENCHMARK");
     if (auto v = env_opt_double("FLEXAIDDS_T_HOT")) {
         cfg.t_hot = *v;
@@ -462,6 +469,12 @@ std::string ProtocolConfig::to_json() const {
     json_bool(o, "thermo_csv", thermo_csv);
     o << "\"hbond_weight\":" << hbond_weight << ',';
     json_bool(o, "no_sec", no_sec);
+    json_bool(o, "sec_guard", sec_guard);
+    json_bool(o, "rescue_sync", rescue_sync);
+    json_bool(o, "mutation_31bit", mutation_31bit);
+    json_bool(o, "rng_stream_fix", rng_stream_fix);
+    json_bool(o, "voronoi_keyed_jitter", voronoi_keyed_jitter);
+    o << "\"adaptive_generations\":" << adaptive_generations << ',';
     json_bool(o, "benchmark_mode", benchmark_mode);
     o << "\"t_hot\":" << t_hot << ',';
     o << "\"instream_interval\":" << instream_interval << ',';
@@ -609,6 +622,18 @@ ProtocolConfig ProtocolConfig::from_json(const std::string& json_text) {
         cfg.hbond_weight = root["hbond_weight"].as_double(-2.5);
     if (!root["no_sec"].is_null())
         cfg.no_sec = root["no_sec"].as_bool(false);
+    if (!root["sec_guard"].is_null())
+        cfg.sec_guard = root["sec_guard"].as_bool(false);
+    if (!root["rescue_sync"].is_null())
+        cfg.rescue_sync = root["rescue_sync"].as_bool(false);
+    if (!root["mutation_31bit"].is_null())
+        cfg.mutation_31bit = root["mutation_31bit"].as_bool(false);
+    if (!root["rng_stream_fix"].is_null())
+        cfg.rng_stream_fix = root["rng_stream_fix"].as_bool(false);
+    if (!root["voronoi_keyed_jitter"].is_null())
+        cfg.voronoi_keyed_jitter = root["voronoi_keyed_jitter"].as_bool(false);
+    if (!root["adaptive_generations"].is_null())
+        cfg.adaptive_generations = std::max(0, root["adaptive_generations"].as_int(0));
     if (!root["benchmark_mode"].is_null())
         cfg.benchmark_mode = root["benchmark_mode"].as_bool(false);
     if (!root["t_hot"].is_null())
