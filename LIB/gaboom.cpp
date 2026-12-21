@@ -466,6 +466,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	flexaids::GaPhenotypeHistory phenotype_history;
 	auto* exact = flexaids::new_search::phenotype_unique_enabled() ? &phenotype_history : nullptr;
 
+	const auto initial_evals_start = flexaids_eval_count();
 	{
 	flexaids::GaPopulationObservation initial_population_observation;
 	populate_chromosomes(FA,GB,VC,(*chrom),(*gene_lim),atoms,residue,(*cleftgrid),
@@ -631,7 +632,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	const bool no_sec = proto.no_sec;
 	if (no_sec)
 		fprintf(stderr, "[SEC] All entropy-convergence early exits DISABLED "
-		        "(FLEXAIDDS_NO_SEC=1) — GA will run to max_generations.\n");
+		        "(FLEXAIDDS_NO_SEC present) — GA will run to max_generations.\n");
 	const unsigned int target_temperature_K = FA->temperature;
 
 	// ── True GA elitism (v27) snapshot buffers ──
@@ -719,6 +720,18 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	const auto search_start = std::chrono::steady_clock::now();
 	const auto search_evals_start = flexaids_eval_count();
 	const char* stop_reason = "max_generations";
+	unsigned long long timed_evals = 0, reproduction_evals = 0;
+	unsigned long long rescue_evals = 0, monitor_evals = 0;
+	auto log_stop = [&](const char* reason) {
+		fprintf(stderr, "[GA-STOP] reason=%s completed_generations=%d "
+		        "max_generations=%d population=%d NO_SEC=%d\n",
+		        reason, _n_gen_timed, GB->max_generations, GB->num_chrom, no_sec);
+	};
+	auto log_eval_rate = [](double ms, unsigned long long calls) {
+		fprintf(stderr, " eval_calls=%llu ", calls);
+		if (calls) fprintf(stderr, "us/eval=%.3f\n", ms * 1000.0 / calls);
+		else fprintf(stderr, "us/eval=n/a\n");
+	};
 	bool warned_legacy_rescue = false;
 	auto refresh_rescued_population = [&]() {
 		if (guard) guard->reset_history();
@@ -739,12 +752,15 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		state=check_state(PAUSEFILE,ABORTFILE,STOPFILE,INTERVAL);
 
 		if(state == -1){
+			log_stop("abort_file");
 			return(state);
 		}else if(state == 1){
+			stop_reason = "stop_file";
 			break;
 		}
 
 		auto _t0_gen = std::chrono::steady_clock::now();
+		const auto evals_at_start = flexaids_eval_count();
 		diversity.reset();
 
 		////////////////////////////////
@@ -1000,6 +1016,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 			}
 		}
 
+		const auto before_rescue = flexaids_eval_count();
 		// Diversity monitoring: detect and mitigate premature entropy collapse
 		if (GB->diversity_monitoring &&
 		    ((i + 1) % GB->diversity_check_interval == 0)) {
@@ -1184,8 +1201,12 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 			}
 		}
 
+		const auto before_reproduction = flexaids_eval_count();
+		rescue_evals += before_reproduction - before_rescue;
 		nrejected = reproduce(FA,GB,VC,(*chrom),(*gene_lim),atoms,residue,(*cleftgrid),
 				      GB->rep_model,GB->mut_rate,GB->cross_rate,print,dice,duplicates,target,*ctx,exact);
+		const auto after_reproduction = flexaids_eval_count();
+		reproduction_evals += after_reproduction - before_reproduction;
 
 		// ── True GA elitism (v27): restore snapshotted elites ──
 		// reproduce() has rebuilt the population (selection/crossover/mutation
@@ -1452,13 +1473,21 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		{
 			auto _t1_gen = std::chrono::steady_clock::now();
 			double _ms = std::chrono::duration<double,std::milli>(_t1_gen - _t0_gen).count();
+			const auto evals_at_end = flexaids_eval_count();
+			const auto calls = evals_at_end - evals_at_start;
+			monitor_evals += evals_at_end - after_reproduction;
+			timed_evals += calls;
 			_sum_gen_ms += _ms;
 			++_n_gen_timed;
-			if (i < 20)
-				fprintf(stderr, "TIMING GEN %4d: %.2f ms  (~%.3f us/eval, %d chrom)\n",
-				        i+1, _ms, _ms*1000.0/(2.0*GB->num_chrom), GB->num_chrom);
+			if (i < 20) {
+				fprintf(stderr, "TIMING GEN %4d: %.2f ms (%d chrom)", i+1, _ms, GB->num_chrom);
+				log_eval_rate(_ms, calls);
+			}
 		}
 	}
+
+	log_stop(stop_reason);
+	const auto after_search = flexaids_eval_count();
 
 	if (do_anneal) {
 		FA->temperature = target_temperature_K;
@@ -1468,17 +1497,13 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		        target_temperature_d);
 	}
 
-	// ── Timing summary ──
+	// Only completed generations contribute to both the elapsed interval
+	// and denominator. A stop check before reproduction may have done work,
+	// which is included separately in the full search call breakdown below.
 	if (_n_gen_timed > 0) {
-		double _avg = _sum_gen_ms / _n_gen_timed;
-		fprintf(stderr,
-		        "TIMING SUMMARY: %d gens timed, avg %.2f ms/gen, "
-		        "~%.2f us/eval (2x-pop est), "
-		        "est %.1f s for %d-gen x %d-chrom run\n",
-		        _n_gen_timed, _avg,
-		        _avg * 1000.0 / (2.0 * GB->num_chrom),
-		        _avg * GB->max_generations / 1000.0,
-		        GB->max_generations, GB->num_chrom);
+		fprintf(stderr, "TIMING SUMMARY: %d gens timed, avg %.2f ms/gen,",
+		        _n_gen_timed, _sum_gen_ms / _n_gen_timed);
+		log_eval_rate(_sum_gen_ms, timed_evals);
 	}
 
 	printf("%d ligand conformers rejected\n", nrejected);
@@ -1664,7 +1689,10 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	*/
 
 	printf("removing duplicates\n");
+	const int written_snapshots = n_chrom_snapshot;
 	n_chrom_snapshot = remove_dups((*chrom_snapshot),n_chrom_snapshot,GB->num_genes);
+	fprintf(stderr, "[GA-SNAPSHOTS] capacity=%d written=%d survivors=%d\n",
+	        snap_count, written_snapshots, n_chrom_snapshot);
 
 	/*
 		printf("Save snapshot == END ==\n");
@@ -1921,6 +1949,16 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		}
 	}
 
+	// These intervals count eval_chromosome() entries, including penalty
+	// returns. Direct target calls and later top-level rescoring are outside
+	// this boundary. The process-wide [EVALS] record remains authoritative.
+	const auto search_evals = after_search - search_evals_start;
+	fprintf(stderr, "[GA-CALLS] initialization=%llu repopulation=%llu "
+	        "rescue=%llu reproduction=%llu monitoring=%llu post_search=%llu\n",
+	        search_evals_start - initial_evals_start,
+	        search_evals - rescue_evals - reproduction_evals - monitor_evals,
+	        rescue_evals, reproduction_evals, monitor_evals,
+	        flexaids_eval_count() - after_search);
 	return n_chrom_snapshot;
 }
 

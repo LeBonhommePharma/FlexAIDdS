@@ -752,6 +752,104 @@ TEST_F(GaReproduction, RescueGridRoundTripsAndLegacyReplayRetainsDrawOrder) {
                  FlexAIDException);
 }
 
+#if GTEST_HAS_STREAM_REDIRECTION
+TEST_F(GaReproduction, RealLoopReportsCompletedWorkAndNoSecOverridesEveryStop) {
+    GaScopedEnvironment receipt("FLEXAIDDS_GEN0_RECEIPT", nullptr);
+    GaScopedEnvironment shannon("FLEXAIDDS_USE_SHANNON", "0");
+    GaScopedEnvironment elite("FLEXAIDDS_N_ELITE", "0");
+    GaScopedEnvironment bench("FLEXAIDDS_BENCHMARK", nullptr);
+    GaScopedEnvironment inject("FLEXAIDDS_BASIN_REINJECT", "0");
+    GaScopedEnvironment architecture("FLEXAIDDS_NEW_SEARCH_ARCH", nullptr);
+    double lo = 0, hi = 1, step = 1, optimum = 0;
+    int mapped = 0; // single periodic bin, so both CF and every gene are constant
+    fa->min_opt_par = &lo;
+    fa->max_opt_par = &hi;
+    fa->del_opt_par = &step;
+    fa->map_opt_par = &mapped;
+    fa->opt_par = &optimum;
+    fa->htpmode = true;
+    std::strcpy(fa->state_path, "unused-ga-test-state");
+    std::strcpy(gb.pop_init_method, "RANDOM");
+    gb.peaks = gb.scale = 1;
+    gb.seed = 12345;
+    gb.print_int = 10000;
+    gb.max_generations = 52;
+    gb.num_chrom = 20;
+    const auto run = [&](bool guarded, bool full, const char* patience,
+                         bool legacy_rescue = false) {
+        GaScopedEnvironment guard("FLEXAIDDS_SEC_GUARD", guarded ? "1" : "0");
+        GaScopedEnvironment no_sec("FLEXAIDDS_NO_SEC", full ? "0" : nullptr);
+        GaScopedEnvironment adaptive("FLEXAIDDS_ADAPTIVE_GENERATIONS", patience);
+        char gainp[] = "";
+        int capacity = 0;
+        gridpoint* grid = nullptr;
+        flexaids::GaChromosomeStorage owner;
+        GAContext local_context;
+        const auto target = [](FA_Global*, VC_Global*, atom*, resid*, gridpoint*, int,
+                               double*) -> cfstr { return {}; };
+        testing::internal::CaptureStderr();
+        const int survivors = GA(fa.get(), &gb, &vc, &owner.population, &owner.snapshots,
+                                 &owner.limits, atoms, residues, &grid, gainp,
+                                 &capacity, target, &local_context);
+        const std::string log = testing::internal::GetCapturedStderr();
+        EXPECT_EQ(capacity, gb.num_chrom + gb.ssnum);
+        // Only replay can introduce unsnapped continuous coordinates into
+        // a one-bin domain, so its deduplicated survivor count can vary.
+        if (legacy_rescue) {
+            EXPECT_GE(survivors, 1);
+            EXPECT_LE(survivors, gb.max_generations);
+        } else {
+            EXPECT_EQ(survivors, gb.num_chrom < 20 ? 0 : 1);
+        }
+        EXPECT_EQ(owner.snapshots == nullptr, gb.num_chrom < 20);
+        return log;
+    };
+    const auto replay = run(false, false, nullptr);
+    EXPECT_NE(replay.find("reason=entropy_soft completed_generations=9 "), std::string::npos);
+    EXPECT_NE(replay.find("capacity=52 written=9 survivors=1"), std::string::npos);
+    const auto gated = run(true, false, "1");
+    EXPECT_NE(gated.find("reason=entropy_guard completed_generations=49 "), std::string::npos);
+    EXPECT_NE(gated.find("capacity=52 written=49 survivors=1"), std::string::npos);
+    const auto fixed = run(true, true, "1");
+    EXPECT_NE(fixed.find("would_stop=1 NO_SEC=1"), std::string::npos);
+    EXPECT_NE(fixed.find("reason=max_generations completed_generations=52 "), std::string::npos);
+    EXPECT_NE(fixed.find("capacity=52 written=52 survivors=1"), std::string::npos);
+    EXPECT_NE(fixed.find("initialization=20 repopulation=0 rescue=0 reproduction=104 "),
+              std::string::npos);
+    EXPECT_NE(fixed.find("eval_calls=104 us/eval="), std::string::npos);
+    gb.diversity_monitoring = 1;
+    gb.diversity_check_interval = 2;
+    gb.diversity_collapse_threshold = 0.3;
+    gb.catastrophic_mutation_fraction = 0.25;
+    gb.boom_inject_interval = 3;
+    gb.boom_inject_fraction = 0.5;
+    gb.max_generations = 10;
+    {
+        GaScopedEnvironment sync("FLEXAIDDS_RESCUE_SYNC", "1");
+        const auto rescue = run(false, true, "1");
+        // Two catastrophic mutations (gens 2 and 4) and three BOOM injections
+        // (3, 6 and 9), each rescoring 5 chromosomes before parent selection.
+        EXPECT_NE(rescue.find("rescue=25 reproduction=20 "), std::string::npos);
+        EXPECT_EQ(rescue.find("Legacy rescue"), std::string::npos);
+    }
+    {
+        GaScopedEnvironment replay_rescue("FLEXAIDDS_RESCUE_SYNC", "0");
+        const auto rescue = run(false, true, "1", true);
+        EXPECT_NE(rescue.find("rescue=15 "), std::string::npos);
+        const auto warning = rescue.find("Legacy rescue");
+        EXPECT_NE(warning, std::string::npos);
+        EXPECT_EQ(warning, rescue.rfind("Legacy rescue"));
+    }
+    gb.diversity_monitoring = 0;
+    gb.boom_inject_interval = 0;
+    gb.num_chrom = 8;
+    gb.max_generations = 4;
+    const auto tiny = run(false, true, "1");
+    EXPECT_NE(tiny.find("reason=max_generations completed_generations=4 "), std::string::npos);
+    EXPECT_NE(tiny.find("capacity=0 written=0 survivors=0"), std::string::npos);
+}
+#endif
+
 TEST_F(GaReproduction, SteadyNeverAliasesParentAndOffspringStorage) {
     for (int generation = 0; generation < 3; ++generation) {
         advance();
