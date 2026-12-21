@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from .crossdock import V2_SLUG
 from .astex_targets import (
     ASTEX_NONNATIVE_BY_NAME,
     lookup_nonnative_family,
@@ -167,6 +168,20 @@ def resolve_benchmark_paths(
     state: str,
 ) -> Tuple[Optional[Path], List[Path]]:
     """Dataset-aware receptor/ligand resolution."""
+    if slug == V2_SLUG:
+        # Discovery only. The execution gate also requires a validated
+        # donor-to-receiver transformation and the v2 scoring protocol.
+        if state not in ("apo", "non-apo") or not re.fullmatch(
+                r"[0-9][A-Za-z0-9]{3}_[0-9][A-Za-z0-9]{3}", entry_id):
+            return None, []
+        donor, receiver = entry_id.upper().split("_")
+        if donor == receiver:
+            return None, []
+        folder = data_dir / receiver
+        receptor = _first_existing([folder / f"{receiver}_{state}.pdb", folder / f"{receiver}.pdb"])
+        ligand = find_ligand_file(data_dir, donor)
+        return receptor, [ligand] if ligand else []
+
     if slug == "astex_nonnative":
         return resolve_astex_nonnative_paths(data_dir, entry_id, state)
 

@@ -140,6 +140,8 @@ def test_docking_loop_actually_preserves(tmp_path, monkeypatch):
 
     from flexaidds.dataset_runner.tier1_contract import MATRIX_PIN_MD5
 
+    monkeypatch.delenv("FLEXAID_SEED", raising=False)
+
     class _Result:
         returncode = 0
         stdout = f"[RUN_PROTOCOL] temperature_K=300 matrix_md5={MATRIX_PIN_MD5}\n"

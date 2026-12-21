@@ -64,6 +64,7 @@ except ImportError:
 
 import numpy as np
 
+from .crossdock import PairRoster, V2_SLUG
 from .data_paths import (
     _CF_REMARK_RE,
     record_rmsd,
@@ -275,6 +276,7 @@ class DatasetConfig:
     default_conc_M: Optional[float] = None  # Absent YAML falls back to --conc.
     ligand_concs: Dict[str, float] = field(default_factory=dict)
     competition_sets: Dict[str, CompetitionSet] = field(default_factory=dict)
+    pair_roster: Optional[PairRoster] = None
 
     @classmethod
     def from_yaml(cls, yaml_path: Path) -> "DatasetConfig":
@@ -371,6 +373,8 @@ class DatasetConfig:
             ligand_concs=ligand_concentrations(raw),
             competition_sets=CompetitionSet.parse(raw.get("competition_sets") or []),
         )
+        if config.slug == V2_SLUG:
+            config.pair_roster = PairRoster.from_manifest(raw, yaml_path)
         if config.competition_sets:
             receptors = {cs.receptor for cs in config.competition_sets.values()}
             if config.targets and set(config.targets) != receptors:
@@ -548,12 +552,16 @@ class DatasetConfig:
 
     def scheduled_targets(self, tier: int) -> List[str]:
         """Targets actually scheduled for this tier."""
-        if self._uses_crossdock_catalog(tier):
+        if self.slug == V2_SLUG or self._uses_crossdock_catalog(tier):
             return list(dict.fromkeys(tid for tid, _ in self.scheduled_work_items(tier)))
         return self.tier_targets(tier)
 
     def scheduled_work_items(self, tier: int) -> List[Tuple[str, str]]:
         """(entry_id, state) pairs scheduled for this tier."""
+        if self.slug == V2_SLUG:
+            if self.pair_roster is None or self.docking_mode != "cross_docking":
+                raise ProtocolError(f"{V2_SLUG} requires an explicit cross-docking pair roster")
+            return self.pair_roster.work_items(self.targets, self.tier_targets(tier), self.structural_states)
         if self._uses_crossdock_catalog(tier):
             catalog = [entry for entry in load_large_dataset_catalog(self.slug)
                        if entry.get("state", "crossdock") in self.structural_states]
@@ -568,6 +576,18 @@ class DatasetConfig:
             return [(e["entry_id"], e.get("state", "crossdock")) for e in catalog]
         targets = self.scheduled_targets(tier)
         return [(tid, st) for tid in targets for st in self.structural_states]
+
+    def execution_work_items(self, tier: int) -> List[Tuple[str, str]]:
+        """Keep roster inspection separate from unsupported scoring protocols."""
+        items = self.scheduled_work_items(tier)
+        if self.slug == V2_SLUG:
+            # Raw donor coordinates are not a reference in the receiver frame.
+            # A generic docking metric cannot stand in for a v2 endpoint.
+            raise ProtocolError(
+                f"{V2_SLUG} requires validated pair alignment and unsupported cross-docking metrics "
+                f"({', '.join(self.metrics)}). Refusing to substitute self-docking."
+            )
+        return items
 
     def effective_entry_count(self, tier: int) -> int:
         """Entry count for runtime planning."""
@@ -1185,16 +1205,13 @@ def _flexaidds_version() -> str:
 
 
 def _mpi_context():
-    """Return (rank, size, is_root) for the current MPI context.
-
-    Falls back to (0, 1, True) when mpi4py is unavailable.
-    """
+    """Fail closed if independent processes would otherwise all act as root."""
     try:
         from mpi4py import MPI
-        comm = MPI.COMM_WORLD
-        return comm.Get_rank(), comm.Get_size(), comm.Get_rank() == 0, comm
-    except ImportError:
-        return 0, 1, True, None
+    except ImportError as exc:
+        raise ProtocolError("Distributed execution requires mpi4py") from exc
+    comm = MPI.COMM_WORLD
+    return comm.Get_rank(), comm.Get_size(), comm.Get_rank() == 0, comm
 
 
 def _split_targets(targets: List[Any], rank: int, size: int) -> List[Any]:
@@ -1282,9 +1299,6 @@ class EntryTaskManager:
 
         Cost-aware ordering is applied in __init__ when hints are provided.
         """
-        if not self.work_items:
-            return []
-
         if self.cost_hints and (self._mpi_root or self._mpi_size <= 1):
             logger.info(
                 "EntryTaskManager: cost-aware scheduling enabled (%d hints loaded)",
@@ -1293,6 +1307,9 @@ class EntryTaskManager:
 
         if self._mpi_size > 1 and self._mpi_comm is not None:
             return self._run_mpi_master_worker(processor)
+
+        if not self.work_items:
+            return []
 
         if self.n_workers <= 1 or len(self.work_items) == 1:
             for item in self.work_items:
@@ -1325,99 +1342,43 @@ class EntryTaskManager:
         self,
         processor: Callable[[Tuple[str, str]], Tuple[str, str, List[PoseScore], float, str]],
     ) -> List[Tuple[str, str, List[PoseScore], float, str]]:
-        """Dynamic MPI master-worker: root queues tasks, workers pull on demand."""
+        """One outstanding task per rank. A result doubles as the next request.
+
+        Every rank asks at least once, even in a fully resumed run. A stopped
+        rank has already delivered its final result, so no worker can be left
+        waiting for its stop while root enters the collective gather.
+        """
         comm = self._mpi_comm
-        rank = self._mpi_rank
-        root = 0
+        request_tag, task_tag = 11, 12
+        if self._mpi_root:
+            queue = iter(self.work_items)
+            workers = set(range(1, self._mpi_size))
+            while workers:
+                # mpi4py defaults to ANY_SOURCE. Keep requests and results in
+                # one ordered stream, and block instead of polling Iprobe.
+                rank, result = comm.recv(tag=request_tag)
+                if rank not in workers:
+                    raise RuntimeError(f"Unexpected MPI request from rank {rank}")
+                if result is not None:
+                    self.completed.append(result)
+                task = next(queue, None)
+                comm.send(task, dest=rank, tag=task_tag)
+                if task is None:
+                    workers.remove(rank)
+            if len(self.completed) != len(self.work_items):
+                raise RuntimeError("MPI workers returned an incomplete observation set")
+            return list(self.completed)
 
-        try:
-            from mpi4py import MPI as _MPI
-            ANY_SRC = _MPI.ANY_SOURCE
-            ANY_TAG = _MPI.ANY_TAG
-        except Exception:
-            ANY_SRC = 0
-            ANY_TAG = 0
-
-        TAG_REQ = 11
-        TAG_TASK = 12
-        TAG_RES = 13
-
-        if rank == root:
-            queue = list(self.work_items)
-            results: List[Tuple[str, str, List[PoseScore], float, str]] = []
-            active_tasks = 0
-            total_expected = len(self.work_items)
-
-            while queue or active_tasks > 0 or len(results) < total_expected:
-                while comm.Iprobe(source=ANY_SRC, tag=TAG_RES):
-                    res = comm.recv(source=ANY_SRC, tag=TAG_RES)
-                    results.append(res)
-                    active_tasks = max(0, active_tasks - 1)
-                if comm.Iprobe(source=ANY_SRC, tag=TAG_REQ):
-                    req_rank = comm.recv(source=ANY_SRC, tag=TAG_REQ)
-                    if queue:
-                        task = queue.pop(0)
-                        comm.send(task, dest=req_rank, tag=TAG_TASK)
-                        active_tasks += 1
-                    else:
-                        comm.send(None, dest=req_rank, tag=TAG_TASK)
-
-            while len(results) < total_expected:
-                results.append(comm.recv(source=ANY_SRC, tag=TAG_RES))
-
-            self.completed = results
-            return results
-        else:
-            if self.n_workers <= 1:
-                while True:
-                    comm.send(rank, dest=root, tag=TAG_REQ)
-                    task = comm.recv(source=root, tag=ANY_TAG)
-                    if task is None:
-                        break
-                    res = processor(task)
-                    comm.send(res, dest=root, tag=TAG_RES)
+        result = None
+        while True:
+            comm.send((self._mpi_rank, result), dest=0, tag=request_tag)
+            task = comm.recv(source=0, tag=task_tag)
+            if task is None:
                 return []
-
-            local_pool = ThreadPoolExecutor(max_workers=self.n_workers)
-            futures: dict = {}
-
-            def _request_more(n: int) -> None:
-                for _ in range(n):
-                    comm.send(rank, dest=root, tag=TAG_REQ)
-
             try:
-                _request_more(self.n_workers)
-                while True:
-                    while comm.Iprobe(source=root, tag=ANY_TAG):
-                        task = comm.recv(source=root, tag=ANY_TAG)
-                        if task is None:
-                            for fut in as_completed(list(futures.keys())):
-                                try:
-                                    comm.send(fut.result(), dest=root, tag=TAG_RES)
-                                except Exception as exc:
-                                    tid, st = futures[fut]
-                                    comm.send((tid, st, [], 0.0, str(exc)),
-                                              dest=root, tag=TAG_RES)
-                            return []
-                        fut = local_pool.submit(processor, task)
-                        futures[fut] = task
-                    done = []
-                    for fut in list(futures.keys()):
-                        if fut.done():
-                            try:
-                                comm.send(fut.result(), dest=root, tag=TAG_RES)
-                            except Exception as exc:
-                                tid, st = futures[fut]
-                                comm.send((tid, st, [], 0.0, str(exc)),
-                                          dest=root, tag=TAG_RES)
-                            done.append(fut)
-                            comm.send(rank, dest=root, tag=TAG_REQ)
-                    for fut in done:
-                        futures.pop(fut, None)
-                    import time as _t
-                    _t.sleep(0.01)
-            finally:
-                local_pool.shutdown(wait=True)
+                result = processor(task)
+            except Exception as exc:
+                result = (*task, [], 0.0, f"EXCEPTION: {exc}")
 
 
 class CostHistory:
@@ -1807,7 +1768,7 @@ class DatasetRunner:
                 logger.debug("Loaded dataset config: %s (%d targets)",
                              cfg.slug, len(cfg.targets))
             except Exception as exc:
-                logger.error("Failed to load %s: %s", yaml_path, exc)
+                raise ProtocolError(f"Failed to load {yaml_path}: {exc}") from exc
 
         return sorted(configs, key=lambda cfg: (cfg.benchmark_order, cfg.slug))
 
@@ -2261,12 +2222,16 @@ class DatasetRunner:
                         if cf:
                             enthalpy_score = float(cf.group(1))
                         for label in ("entropy", "temperature", "enthalpy", "proxy_free_energy", "free_energy", "soft_beta_G"):
-                            match = re.match(rf"REMARK\s+{label}\s*=\s*(\S+)", line)
+                            match = re.match(rf"REMARK\s+{label}\s*=\s*(\S*)", line)
                             if match:
                                 value = float(match.group(1))
+                                if label not in {"entropy", "temperature"} and not math.isfinite(value):
+                                    raise ValueError(f"Nonfinite {label} in pose")
                                 if label == "entropy":
                                     entropy = value
                                 elif label == "temperature":
+                                    if temperature is not None and value != temperature:
+                                        raise ValueError("Contradictory emitted temperatures")
                                     temperature = value
                                 elif label == "enthalpy":
                                     ensemble_mean_energy = value
@@ -2281,6 +2246,8 @@ class DatasetRunner:
                 if rmsd < 0.0 and ref_coords is not None:
                     rmsd = _pose_rmsd_vs_reference(
                         pdb_path, ref_coords, ref_elements, mismatches)
+                    if rmsd >= 0.0:
+                        rmsds["rmsd_raw"] = rmsd
 
             except Exception as exc:
                 raise ValueError(f"Invalid pose metadata in {pdb_path}: {exc}") from exc
@@ -2392,11 +2359,13 @@ class DatasetRunner:
         """
         t0 = time.monotonic()
         states = structural_states or config.structural_states
-        scheduled_items = config.scheduled_work_items(tier)
+        scheduled_items = config.execution_work_items(tier)
         if config._uses_crossdock_catalog(tier):
             scheduled_items = [(tid, st) for tid, st in scheduled_items if st in states]
         else:
             scheduled_items = [(tid, st) for tid in config.scheduled_targets(tier) for st in states]
+        if not scheduled_items:
+            raise ProtocolError(f"Dataset {config.slug} scheduled no observations for tier {tier}")
         if len(set(scheduled_items)) != len(scheduled_items):
             raise ValueError("Duplicate scheduled observation identities")
         scheduled_targets = list(dict.fromkeys(tid for tid, _ in scheduled_items))
@@ -2473,11 +2442,8 @@ class DatasetRunner:
         )
 
         if not targets:
-            logger.warning("Dataset %s has no targets", config.slug)
-            dr.duration_seconds = 0.0
-            return dr
+            raise ProtocolError(f"Dataset {config.slug} has no declared observations")
 
-        # --- NEW: Per-entry resume + individual processing automation ---
         self._checkpoint_protocol = self._protocol_provenance(config, tier, protocol)
         self._checkpoint_protocol["observation_roster"] = [list(item) for item in scheduled_items]
         self._checkpoint_protocol["expected_target_manifest"] = manifest_identity
@@ -2909,16 +2875,14 @@ class DatasetRunner:
             all_configs = [c for c in all_configs if c.slug in slugs]
             missing = slugs - {c.slug for c in all_configs}
             if missing:
-                logger.warning("Datasets not found: %s", ", ".join(sorted(missing)))
+                raise ProtocolError("Datasets not found: " + ", ".join(sorted(missing)))
 
         if not all_configs:
-            logger.error("No datasets to run.")
-            return BenchmarkReport(
-                generated_at=datetime.datetime.utcnow().isoformat() + "Z",
-                git_sha=_git_sha(self.repo_root),
-                host=socket.gethostname(),
-                runner_info=_runner_info(),
-            )
+            raise ProtocolError("No datasets to run")
+        # Validate the entire requested roster before starting any engine.
+        for config in all_configs:
+            if not config.execution_work_items(tier):
+                raise ProtocolError(f"Dataset {config.slug} scheduled no observations for tier {tier}")
 
         if self._mpi_root:
             logger.info(
@@ -2973,16 +2937,21 @@ class DatasetRunner:
         """
         output_dir = Path(dr.output_dir) if dr.output_dir else self.results_dir
         out_path = output_dir / f"{dr.config.slug}_tier{dr.tier}.json"
-        out_path.write_text(json.dumps(dr.to_dict(), indent=2))
-        logger.info("Dataset result saved: %s", out_path)
+        # Install the JSON only after the companion table is durable.
         if dr.grand_summary:
             csv_path = output_dir / f"{dr.config.slug}_tier{dr.tier}_grand_summary.csv"
             rows = [row for _, row in sorted(dr.grand_summary.items())]
-            with csv_path.open("w", newline="") as fh:
+            tmp_csv = csv_path.with_suffix(".csv.tmp")
+            with tmp_csv.open("w", newline="") as fh:
                 writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
                 writer.writeheader()
                 writer.writerows(rows)
+            tmp_csv.replace(csv_path)
             logger.info("Grand summary saved: %s", csv_path)
+        tmp_json = out_path.with_suffix(".json.tmp")
+        tmp_json.write_text(json.dumps(dr.to_dict(), indent=2))
+        tmp_json.replace(out_path)
+        logger.info("Dataset result saved: %s", out_path)
 
     # ------------------------------------------------------------------
     # Per-entry (per-target) persistence — the new automated model
@@ -3033,6 +3002,7 @@ class DatasetRunner:
             "temperature": self._dataset_temperature(config),
             "matrix_path": str(protocol.matrix_path) if protocol else None,
             "matrix_md5": protocol.matrix_md5 if protocol else None,
+            "ga_seed": protocol.ga_seed if protocol else None,
             "default_conc_M": self.default_conc_M,
             "explicit_conc": self._explicit_conc,
             "ranking_objective": self.ranking_objective,
@@ -3040,7 +3010,7 @@ class DatasetRunner:
             "scorer_source_sha256": {
                 name: _file_sha256(Path(__file__).parent / name)
                 for name in ("runner.py", "metrics.py", "data_paths.py", "engine_protocol.py",
-                             "competition.py", "../grand_canonical.py")
+                             "competition.py", "crossdock.py", "../grand_canonical.py")
             },
             "entry_timeout_seconds": self.entry_timeout_seconds,
             "dry_run": self.dry_run,
@@ -3153,6 +3123,13 @@ class DatasetRunner:
                 identities.add(identity)
                 if not all(math.isfinite(value) for value in (pose.rmsd, pose.enthalpy_score, pose.entropy_correction, pose.total_score)):
                     raise ValueError("cached pose contains a nonfinite score or RMSD")
+                for channel in (pose.rmsd_raw, pose.rmsd_hungarian, pose.rmsd_symmcorr):
+                    if channel is not None and (not math.isfinite(channel) or channel < 0):
+                        raise ValueError("cached pose contains an invalid typed RMSD")
+                if pose.rmsd_raw is not None and pose.rmsd != pose.rmsd_raw:
+                    raise ValueError("cached positional RMSD differs from its raw measurement")
+                if not self.dry_run and expected["inputs"] and pose.temperature is None:
+                    raise ValueError("cached pose is missing its engine temperature")
                 if (not self.dry_run and pose.temperature is not None
                         and pose.temperature != expected["protocol"]["temperature"]):
                     raise ValueError("cached pose temperature differs from the engine protocol")
@@ -3487,7 +3464,7 @@ def _pose_rmsd_vs_reference(
             pose_pdb, expected_n_atoms=len(ref_coords))
     except ValueError:
         return -1.0
-    if pred.shape != ref_coords.shape:
+    if pred.shape != ref_coords.shape or not len(pred):
         # Do NOT truncate.  The previous behaviour trimmed both arrays to the
         # shorter length and computed an RMSD anyway, which silently compared
         # atom i of one molecule against atom i+1 of the other whenever the
@@ -3497,8 +3474,8 @@ def _pose_rmsd_vs_reference(
         # here is a bug in selection, not a condition to work around.
         return -1.0
     try:
-        # Symmetry-corrected, as FlexAID's calc_rmsd Hungarian branch.
-        #
+        # Positional, in-place gate per METHODOLOGY.md §0. The element
+        # lists validate correspondence, never authorize reassignment.
         # Both element lists are read from their own file.  If they disagree,
         # the two files do not list the same atoms in the same order -- the
         # #354 correspondence bug, resurfacing on a new pair -- and every
@@ -3522,6 +3499,7 @@ def _pose_rmsd_vs_reference(
             if mismatches is not None:
                 mismatches.append(str(pose_pdb))
             return -1.0
-        return compute_rmsd(pred, ref_coords, pred_elements)
+        rmsd = compute_rmsd(pred, ref_coords)
+        return rmsd if math.isfinite(rmsd) else -1.0
     except ValueError:
         return -1.0

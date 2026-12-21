@@ -17,16 +17,18 @@ from flexaidds.dataset_runner.tier1_contract import MATRIX_NAME, MATRIX_PIN_MD5
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
     """A per-process witness matching the direct CLI, with an editable failure mode."""
+    monkeypatch.delenv("FLEXAID_SEED", raising=False)
     matrix = tmp_path / MATRIX_NAME
     root = Path(__file__).resolve().parents[2]
     matrix.write_bytes((root / MATRIX_NAME).read_bytes())
     fake = SimpleNamespace(calls=[], log_z={}, matrix_md5=MATRIX_PIN_MD5, matrix=matrix,
                            emit_protocol=True, pose_temperature=None, temperature=None,
-                           grand_override="", returncode=0)
+                           grand_override="", returncode=0, seed_witness="")
 
     def invoke(argv, *, cwd, env, **kwargs):
         config = json.loads(Path(argv[argv.index("--config") + 1]).read_text())
         temperature = config["thermodynamics"]["temperature"]
+        fake.ga_seed = config.get("ga", {}).get("seed")
         assert env["FLEXAIDDS_REPORT_PROTOCOL"] == "1"
         assert Path(argv[argv.index("--data-dir") + 1]) == Path(env["FLEXAIDDS_DATA_DIR"]) == matrix.parent
         concentration = float(argv[argv.index("--conc") + 1])
@@ -35,7 +37,7 @@ def engine(monkeypatch, tmp_path):
         output = ""
         if fake.emit_protocol:
             output += (f"[RUN_PROTOCOL] temperature_K={fake.temperature or temperature} "
-                       f"matrix_md5={fake.matrix_md5}\n")
+                       f"matrix_md5={fake.matrix_md5}{fake.seed_witness}\n")
         if ligand in fake.log_z:
             output += (f"[GRAND] log_Z={fake.log_z[ligand]:.17g} ligand=ga-ligand n_modes=2 "
                        f"conc={concentration:.17g} temperature_K={temperature} claim_validity=proxy_only\n")
@@ -312,3 +314,70 @@ def test_bad_concentration_rejected_before_dispatch(tmp_path, value):
     manifest.write_text(f"docking_mode: specialized\nligand_concs: {{A: {value}}}\n")
     with pytest.raises(ProtocolError, match="concentration"):
         DatasetConfig.from_yaml(manifest)
+
+
+@pytest.mark.parametrize("header", ["REMARK RMSD: unavailable", "REMARK RMSD:", "REMARK RMSD: nan"])
+def test_missing_rmsd_recomputed_positionally_without_reassignment(tmp_path, header):
+    ref = tmp_path / "ref.sdf"
+    ref.write_text(
+        "two carbons\nfixture\n\n"
+        "  2  0  0  0  0  0  0  0  0  0999 V2000\n"
+        "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "    9.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "M  END\n"
+    )
+    (tmp_path / "flexaid_0.pdb").write_text(
+        f"REMARK CF= 5.00000\n{header}\nREMARK rmsd_sym = 0\n"
+        "HETATM    1  C   LIG A   1       9.000   0.000   0.000  1.00 20.00           C\n"
+        "HETATM    2  C   LIG A   1       0.000   0.000   0.000  1.00 20.00           C\nEND\n"
+    )
+    pose, = DatasetRunner._parse_flexaid_output(tmp_path, "REC", "A", "holo", reference_ligand=ref)
+    assert pose.rmsd == pose.rmsd_raw == 9.0
+    assert pose.rmsd_hungarian == 0.0
+    assert pose.rmsd_symmcorr is None
+
+
+@pytest.mark.parametrize("field, value", [
+    ("rmsd_raw", 0.0), ("rmsd_hungarian", -1), ("rmsd_symmcorr", float("nan")), ("temperature", None),
+])
+def test_resume_rejects_corrupt_instrument_channel(engine, field, value):
+    engine.runner.run_dataset(engine.config)
+    path = checkpoint(engine)
+    cached = json.loads(path.read_text())
+    cached["poses"][0][field] = value
+    path.write_text(json.dumps(cached))
+    engine.runner.resume = True
+    with pytest.raises(ValueError, match="RMSD|temperature"):
+        engine.runner.run_dataset(engine.config)
+
+
+def test_failure_to_publish_competition_table_cannot_publish_success_json(engine):
+    engine.log_z = {"A": 2.0}
+    result = engine.runner.run_dataset(engine.config)
+    base = engine.runner.results_dir
+    (base / "protocol_tier2_grand_summary.csv").mkdir()
+    with pytest.raises(OSError):
+        engine.runner._save_dataset_result(result)
+    assert not (base / "protocol_tier2.json").exists()
+
+
+@pytest.mark.parametrize("requested,expected", [(12345, 12345), (2**31 + 9, 9), (0, 1)])
+def test_engine_seed_verified_and_bound_to_resume(engine, monkeypatch, requested, expected):
+    monkeypatch.setenv("FLEXAID_SEED", str(requested))
+    monkeypatch.setenv("FLEXAIDDS_TIER1_SEED", "11")
+    engine.seed_witness = f" seed={expected}"
+    result = engine.runner.run_dataset(engine.config)
+    assert result.targets_completed == ["REC"]
+    assert result.checkpoint_provenance["ga_seed"] == engine.ga_seed == expected
+    monkeypatch.setenv("FLEXAID_SEED", "54321")
+    engine.runner.resume = True
+    with pytest.raises(ValueError, match="protocol differs"):
+        engine.runner.run_dataset(engine.config)
+
+
+@pytest.mark.parametrize("witness", ["", " seed=0", " seed=1", " seed=12345 seed=12345"])
+def test_missing_wrong_or_duplicate_seed_refuses_pose(engine, monkeypatch, witness):
+    monkeypatch.setenv("FLEXAID_SEED", "12345")
+    engine.seed_witness = witness
+    result = engine.runner.run_dataset(engine.config)
+    assert result.total_poses == 0 and result.targets_failed == ["REC"]

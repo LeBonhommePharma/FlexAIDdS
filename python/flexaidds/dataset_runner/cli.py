@@ -150,10 +150,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help=(
             "Output directory for reports and per-dataset JSON. "
-            "Default (omitted): prefers $FLEXAIDDS_ICLOUD/results/working/<ts> when set "
-            "(or $FLEXAIDDS_RESULTS), else 'results/benchmarks'. "
-            "Writes to working/ subdir for active runs (iCloud sync-safe pattern). "
-            "Override always honored."
+            "Defaults to a timestamped local working directory under "
+            "$FLEXAIDDS_LOCAL_ROOT (default ~/flexaidds_results)."
         ),
     )
     p.add_argument(
@@ -330,25 +328,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    # Resolve --results-dir preferring iCloud (FLEXAIDDS_ICLOUD > FLEXAIDDS_RESULTS).
-    # Active runs default into working/ + timestamped dir (safer-than-safe for iCloud Drive).
-    # Comments: iCloud sync can lag / produce placeholders / conflicted-copies during heavy concurrent writes.
-    # Use working/ for live runs; promote final outputs via scripts/safe_archive_to_icoud.py --source ... --dest .../archived/
-    # (the archiver does full SHA verification + atomic + never-evict-until-verified).
-    # --results-dir override is always respected for full compatibility.
-    if not getattr(args, "results_dir", None):
-        icloud = os.environ.get("FLEXAIDDS_ICLOUD")
-        results_env = os.environ.get("FLEXAIDDS_RESULTS")
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        if icloud:
-            base = Path(icloud).expanduser() / "results" / "working"
-            args.results_dir = str(base / f"flexaidds_bench_{ts}")
-        elif results_env:
-            base = Path(results_env).expanduser() / "working"
-            args.results_dir = str(base / f"flexaidds_bench_{ts}")
-        else:
-            args.results_dir = "results/benchmarks"
-        Path(args.results_dir).mkdir(parents=True, exist_ok=True)
+    try:
+        return _execute(args)
+    except (ValueError, OSError) as exc:
+        logging.error("Benchmark refused: %s", exc)
+        return 2
+
+
+def _execute(args: argparse.Namespace) -> int:
+    # Live benchmark artifacts stay local. Only a separate, explicit mirror
+    # step should write to FLEXAIDDS_ICLOUD or FLEXAIDDS_RESULTS.
+    if not args.results_dir:
+        root = Path(os.environ.get("FLEXAIDDS_LOCAL_ROOT") or "~/flexaidds_results").expanduser()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        if args.distributed:
+            from .runner import _mpi_context
+            _, _, is_root, comm = _mpi_context()
+            stamp = comm.bcast(stamp if is_root else None, root=0)
+        args.results_dir = str(root / "working" / f"flexaidds_bench_{stamp}")
 
     # Logging
     level = logging.DEBUG if args.verbose else logging.INFO

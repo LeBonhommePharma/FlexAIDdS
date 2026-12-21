@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -30,6 +31,7 @@ class EngineProtocol:
     temperature_K: int
     matrix_path: Path
     matrix_md5: str
+    ga_seed: Optional[int] = None
 
     @classmethod
     def resolve(cls, binary: str, temperature: float, pin: str = "") -> "EngineProtocol":
@@ -40,11 +42,22 @@ class EngineProtocol:
         expected = pin.strip().lower() or MATRIX_PIN_MD5
         if digest != expected:
             raise ProtocolError(f"Matrix pin mismatch: {matrix} md5={digest}, expected {expected}")
-        return cls(engine_temperature(temperature), matrix, digest)
+        # Direct-mode GB->seed is the low 31 bits of FLEXAID_SEED, with
+        # zero mapped to one. The tier seed only chooses the target roster.
+        raw_seed = os.environ.get("FLEXAID_SEED", "")
+        seed = None
+        if raw_seed:
+            if not raw_seed.isascii() or not raw_seed.isdecimal() or int(raw_seed) >= 2**64:
+                raise ProtocolError("FLEXAID_SEED must be an unsigned 64-bit integer")
+            seed = (int(raw_seed) & 0x7fffffff) or 1
+        return cls(engine_temperature(temperature), matrix, digest, seed)
 
     def prepare(self, work_dir: Path, env: dict[str, str]) -> list[str]:
         config = work_dir / "protocol.json"
-        config.write_text(json.dumps({"thermodynamics": {"temperature": self.temperature_K}}))
+        settings = {"thermodynamics": {"temperature": self.temperature_K}}
+        if self.ga_seed is not None:
+            settings["ga"] = {"seed": self.ga_seed}
+        config.write_text(json.dumps(settings))
         data_dir = str(self.matrix_path.parent)
         env["FLEXAIDDS_DATA_DIR"] = data_dir
         env["FLEXAIDDS_REPORT_PROTOCOL"] = "1"
@@ -77,6 +90,10 @@ class EngineProtocol:
         try:
             if float(protocol["temperature_K"]) != self.temperature_K:
                 raise ProtocolError("Engine temperature differs from the resolved protocol")
+            if self.ga_seed is not None or "seed" in protocol:
+                seed = int(protocol["seed"])
+                if not 0 < seed <= 0x7fffffff or (self.ga_seed is not None and seed != self.ga_seed):
+                    raise ProtocolError("Engine seed differs from the resolved protocol")
             if not ensembles:
                 return None
             if len(ensembles) != 1:
