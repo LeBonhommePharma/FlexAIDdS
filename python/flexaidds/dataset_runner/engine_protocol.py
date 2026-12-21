@@ -82,6 +82,10 @@ class EngineProtocol:
             if len(ensembles) != 1:
                 raise ProtocolError("Ambiguous direct-mode ensemble log_Z")
             record = ensembles[0]
+            if record["ligand"] != "ga-ligand":
+                raise ProtocolError("Unexpected direct-mode ensemble identity")
+            if record.get("claim_validity", "proxy_only") != "proxy_only":
+                raise ProtocolError("Unexpected ensemble validity label")
             if float(record["temperature_K"]) != self.temperature_K:
                 raise ProtocolError("Ensemble temperature differs from the resolved protocol")
             if float(record["conc"]) != concentration:

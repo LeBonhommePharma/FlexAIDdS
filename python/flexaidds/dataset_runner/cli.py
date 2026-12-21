@@ -128,7 +128,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--conc", "--concentration",
         type=float,
-        default=1.0,
+        default=None,
         metavar="M",
         dest="default_conc_M",
         help="Default concentration in M for grand canonical (P3; per-ligand from dataset yaml overrides).",
@@ -382,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         resume=args.resume,
         command_line=full_command,
-        default_conc_M=getattr(args, 'default_conc_M', 1.0),
+        default_conc_M=getattr(args, 'default_conc_M', None),
         entry_timeout_seconds=getattr(args, 'entry_timeout_seconds', None),
         ranking_objective=args.ranking_objective,
         expected_target_manifest=args.expected_target_manifest,

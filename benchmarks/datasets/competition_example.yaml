@@ -48,7 +48,7 @@ tier1_subset_size: 3
 
 structural_states:
   - holo
-  - apo   # for p(empty) checks
+  # The unoccupied state has weight 1 in each grand partition.
 
 metrics:
   - grand_log_xi

@@ -69,6 +69,7 @@ from .data_paths import (
     record_rmsd,
     resolve_benchmark_paths,
 )
+from .competition import CompetitionSet, concentration, grand_summary, ligand_concentrations
 from .engine_protocol import EngineProtocol, ProtocolError
 from .metrics import (
     PoseScore,
@@ -271,8 +272,9 @@ class DatasetConfig:
     data_dir: Optional[Path] = None
     data_format: str = "pdb"
     active_label_field: str = "is_active"
-    default_conc_M: float = 1.0  # P3: for grand canonical per-ligand or default
-    ligand_concs: Dict[str, float] = field(default_factory=dict)  # P3: per-ligand_id -> conc_M from yaml
+    default_conc_M: Optional[float] = None  # Absent YAML falls back to --conc.
+    ligand_concs: Dict[str, float] = field(default_factory=dict)
+    competition_sets: Dict[str, CompetitionSet] = field(default_factory=dict)
 
     @classmethod
     def from_yaml(cls, yaml_path: Path) -> "DatasetConfig":
@@ -365,9 +367,15 @@ class DatasetConfig:
             baseline_tolerance=float(raw.pop("baseline_tolerance", 0.05)),
             data_format=str(raw.pop("data_format", "pdb")),
             active_label_field=str(raw.pop("active_label_field", "is_active")),
-            default_conc_M=float(raw.pop("default_conc_M", 1.0)),
-            ligand_concs=DatasetConfig._parse_ligand_concs(raw),
+            default_conc_M=concentration(raw["default_conc_M"]) if "default_conc_M" in raw else None,
+            ligand_concs=ligand_concentrations(raw),
+            competition_sets=CompetitionSet.parse(raw.get("competition_sets") or []),
         )
+        if config.competition_sets:
+            receptors = {cs.receptor for cs in config.competition_sets.values()}
+            if config.targets and set(config.targets) != receptors:
+                raise ProtocolError("Declared targets disagree with competition receptors")
+            config.targets = list(config.competition_sets)
         if data_dir_raw:
             # Absolute at construction: the engine runs with cwd=<per-entry tmp
             # dir> (DatasetRunner._run_flexaid), so a relative data_dir resolves
@@ -570,25 +578,6 @@ class DatasetConfig:
             return KNOWN_LARGE_DATASETS[self.slug]
         return len(self.scheduled_work_items(tier))
 
-    @staticmethod
-    def _parse_ligand_concs(raw: dict) -> Dict[str, float]:
-        """P3: parse per-ligand conc_M from 'ligands' list or competition_sets in yaml."""
-        concs: Dict[str, float] = {}
-        # direct 'ligands': [{ligand_id: , conc_M: }, ...]
-        for lig in raw.get("ligands", []) or []:
-            if isinstance(lig, dict):
-                lid = lig.get("ligand_id") or lig.get("name")
-                if lid and "conc_M" in lig:
-                    concs[str(lid)] = float(lig["conc_M"])
-        # competition_sets style from example yamls
-        for cs in raw.get("competition_sets", []) or []:
-            for lig in cs.get("ligands", []) or []:
-                if isinstance(lig, dict):
-                    lid = lig.get("ligand_id") or lig.get("name")
-                    if lid and "conc_M" in lig:
-                        concs[str(lid)] = float(lig["conc_M"])
-        return concs
-
 
 def load_large_dataset_catalog(
     slug: str,
@@ -628,8 +617,9 @@ class TargetResult:
     duration_seconds: float = 0.0
     error: str = ""
     grand_log_Z: Optional[float] = None  # P3: ensemble log_Z for this ligand (for grand Xi)
-    conc_M: float = 1.0  # P3: the conc used for this ligand
-    grand_xi: Optional[float] = None  # P3: computed log_Xi if grand_log_Z present
+    conc_M: Optional[float] = 1.0  # Singleton only. Each competitor has its own dose.
+    grand_xi: Optional[float] = None  # Shared log_Xi, including the empty site.
+    grand_summary: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     # Early-termination evidence. Without this a run that stopped at 14% of its
     # generation budget is indistinguishable in the artifact from a full one.
     early_termination: Dict[str, Any] = field(default_factory=dict)
@@ -722,7 +712,7 @@ class DatasetResult:
     timestamp: str = ""
     git_sha: str = ""
     host: str = ""
-    grand_summary: Dict[str, Dict[str, float]] = field(default_factory=dict)  # P3 grand
+    grand_summary: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     binary: str = ""
     temperature: float = 300.0
     full_command: str = ""
@@ -1620,7 +1610,7 @@ class DatasetRunner:
         repo_root: Optional[Union[str, Path]] = None,
         resume: bool = False,
         command_line: Optional[str] = None,
-        default_conc_M: float = 1.0,  # P3
+        default_conc_M: Optional[float] = None,
         entry_timeout_seconds: Optional[int] = None,
         ranking_objective: str = "cf_minus_ts",
         expected_target_manifest: Optional[Union[str, Path]] = None,
@@ -1661,7 +1651,8 @@ class DatasetRunner:
         self.repo_root = Path(repo_root) if repo_root else Path.cwd()
         self.resume = bool(resume)
         self.command_line = command_line
-        self.default_conc_M = float(default_conc_M)
+        self._explicit_conc = default_conc_M is not None
+        self.default_conc_M = concentration(default_conc_M) if self._explicit_conc else 1.0
         # Per-entry FlexAID wall-time cap (WO-1). Explicit arg > env > 3600.
         # The DEFAULT MUST REMAIN 3600 so this knob is a no-op outside CI —
         # matching the C++ runner's --job-timeout-seconds default
@@ -1744,6 +1735,42 @@ class DatasetRunner:
             return THERMO_DEFAULT_TEMP
         return self.temperature
 
+    def _dataset_temperature(self, config: DatasetConfig) -> float:
+        default = self._effective_temperature(config.slug)
+        temperatures = {cs.temperature_K if cs.temperature_K is not None else default
+                        for cs in config.competition_sets.values()}
+        if len(temperatures) > 1:
+            raise ProtocolError("Split competition sets at different temperatures into separate runs")
+        temperature = next(iter(temperatures), default)
+        if config.slug in THERMO_DATASETS and temperature != default:
+            raise ProtocolError("Competition temperature conflicts with the ITC protocol")
+        return temperature
+
+    def _doses(self, config: DatasetConfig, target_id: str, names: List[str]) -> Dict[str, float]:
+        """Resolve each set, ligand, dataset and CLI override in that order."""
+        condition = config.competition_sets.get(target_id)
+        if len(names) != len(set(names)):
+            raise ProtocolError("Ambiguous ligand identity in one competition")
+        if condition and set(names) != condition.doses.keys():
+            raise ProtocolError(f"Missing or unexpected ligand in {target_id}")
+        default = self.default_conc_M if config.default_conc_M is None else config.default_conc_M
+        doses = {}
+        for name in names:
+            dose = condition.doses[name] if condition else None
+            doses[name] = concentration(config.ligand_concs.get(name, default) if dose is None else dose)
+        return doses
+
+    def _grand_summary(
+        self, config: DatasetConfig, target_id: str, state: str, poses: List[PoseScore],
+        doses: Dict[str, float], temperature: float,
+    ) -> Dict[str, Dict[str, Any]]:
+        if self.dry_run:
+            return {}
+        required = (bool(config.competition_sets or config.ligand_concs) or len(doses) > 1
+                    or self._explicit_conc or config.default_conc_M is not None)
+        return grand_summary(target_id, state, poses, doses, temperature,
+                             config.competition_sets.get(target_id), required)
+
     def _resolve_binary(self) -> str:
         """Return resolved absolute path to FlexAID binary when possible."""
         import shutil
@@ -1804,9 +1831,24 @@ class DatasetRunner:
         """Locate receptor PDB and ligand files for a benchmark entry."""
         if config.data_dir is None:
             return None, []
+        condition = config.competition_sets.get(target_id)
+        receptor_id = condition.receptor if condition else target_id
         receptor, ligands = resolve_benchmark_paths(
-            config.slug, config.data_dir, target_id, state
+            config.slug, config.data_dir, receptor_id, state
         )
+        if condition:
+            # A receptor may host several sets. Select exactly the declared
+            # competitors, even if the folder also has a named native ligand.
+            folder = config.data_dir / receptor_id
+            if not folder.is_dir():
+                folder = config.data_dir / receptor_id.upper()
+            if receptor is None:
+                receptor = next((p for p in (
+                    folder / f"{receptor_id}_{state}.pdb",
+                    folder / f"{receptor_id}.pdb", folder / "receptor.pdb",
+                ) if p.is_file()), None)
+            ligands = [folder / f"{name}.{ext}" for name in condition.doses
+                       for ext in ("mol2", "sdf") if (folder / f"{name}.{ext}").is_file()]
         if receptor is None:
             logger.warning(
                 "No receptor found for %s (%s) in %s",
@@ -1839,7 +1881,10 @@ class DatasetRunner:
             List of :class:`PoseScore` objects.
         """
         if self.dry_run:
-            return self._synthetic_poses(target_id, ligand_paths, structural_state, self.ranking_objective)
+            return self._synthetic_poses(
+                target_id, ligand_paths, structural_state, self.ranking_objective,
+                getattr(self, "_checkpoint_protocol", {}).get("temperature", self.temperature),
+            )
 
         # The per-entry dispatcher persists exceptions as failed observations.
         # Do not erase a protocol mismatch by treating it as an empty library.
@@ -2292,6 +2337,7 @@ class DatasetRunner:
         ligand_paths: List[Path],
         structural_state: str,
         ranking_objective: str = "cf_minus_ts",
+        temperature: float = 300.0,
     ) -> List[PoseScore]:
         """Generate synthetic poses for dry-run / framework testing."""
         import random
@@ -2302,7 +2348,7 @@ class DatasetRunner:
             for rank in range(1, 6):
                 enthalpy = rng.uniform(-12, -4)
                 entropy = rng.uniform(0.5, 3.0)
-                total = enthalpy - (entropy / 300.0 if ranking_objective == "legacy_cf_minus_s" else entropy)
+                total = enthalpy - (entropy / temperature if ranking_objective == "legacy_cf_minus_s" else entropy)
                 # Synthetic near-native pose at rank 2 sometimes
                 rmsd = rng.uniform(0.5, 1.5) if rank == 2 else rng.uniform(1.0, 5.0)
                 poses.append(
@@ -2316,10 +2362,9 @@ class DatasetRunner:
                         total_score=total,
                         is_active=rng.random() < 0.3,
                         exp_affinity=rng.uniform(-12, -6),
-                        ensemble_log_Z = rng.uniform(5, 15),  # synthetic for grand test
                         structural_state=structural_state,
-                        entropy=entropy / 300.0,
-                        temperature=300.0,
+                        entropy=entropy / temperature,
+                        temperature=temperature,
                         ranking_objective=ranking_objective,
                     )
                 )
@@ -2371,7 +2416,7 @@ class DatasetRunner:
             config, getattr(self, "ranking_objective", DEFAULT_ELECTION_OBJECTIVE)
         )
         slug = config.slug
-        eff_temp = self._effective_temperature(slug)
+        eff_temp = self._dataset_temperature(config)
         protocol = None if self.dry_run else EngineProtocol.resolve(
             self.binary, eff_temp, config.matrix_pin_md5,
         )
@@ -2545,52 +2590,41 @@ class DatasetRunner:
                     if not ligands:
                         raise ValueError(f"No ligand found for {target_id}/{state}")
 
-                # P3: per-ligand conc from config.ligand_concs if present (from yaml)
-                eff_conc = getattr(config, 'default_conc_M', self.default_conc_M)
-                if ligands:
-                    lid = ligands[0].stem
-                    eff_conc = getattr(config, 'ligand_concs', {}).get(lid, eff_conc)
-                poses = self._dock_target(
-                    target_id,
-                    receptor or Path("/dev/null"),
-                    ligands or [Path(f"{target_id}.mol2")],
-                    structural_state=state,
-                    conc_M=eff_conc, protocol=protocol,
-                )
+                condition = config.competition_sets.get(target_id)
+                if not ligands:
+                    names = list(condition.doses) if condition else [target_id]
+                    ligands = [Path(f"{name}.mol2") for name in names]
+                doses = self._doses(config, target_id, [lig.stem for lig in ligands])
+                poses = []
+                for ligand in ligands:
+                    ligand_poses = self._dock_target(
+                        target_id, receptor or Path("/dev/null"), [ligand],
+                        structural_state=state, conc_M=doses[ligand.stem], protocol=protocol,
+                    )
+                    if condition:
+                        for pose in ligand_poses:
+                            pose.competition_set = condition.name
+                    poses.extend(ligand_poses)
 
                 elapsed = time.monotonic() - t_start
                 cost_cpu = elapsed * max(1, self.omp_threads)
                 if not poses:
                     error = "No poses produced"
-
+                summary = self._grand_summary(config, target_id, state, poses, doses, eff_temp) if poses else {}
+                first_row = next(iter(summary.values()), {})
                 tr = TargetResult(
                     target_id=target_id,
                     structural_state=state,
                     poses=poses,
                     duration_seconds=elapsed,
                     error=error,
-                    conc_M=eff_conc,
+                    conc_M=next(iter(doses.values())) if len(doses) == 1 else None,
+                    grand_log_Z=first_row.get("log_Z") if len(summary) == 1 else None,
+                    grand_xi=first_row.get("log_Xi"),
+                    grand_summary=summary,
                     **self._early_termination_for(target_id, state),
                 )
-                if poses and getattr(poses[0], 'ensemble_log_Z', None) is not None:
-                    tr.grand_log_Z = poses[0].ensemble_log_Z
-                    try:
-                        from ..grand_canonical import compute_grand_partition
-                        g = compute_grand_partition([(target_id, tr.grand_log_Z, tr.conc_M)], temperature_K=298.0)
-                        tr.grand_xi = g.log_Xi()
-                    except Exception as e:
-                        logger.debug("P3 grand compute: %s", e)
-                try:
-                    saved_path = self._save_target_result(tr, config, tier, cost_cpu=cost_cpu)
-                    logger.debug(
-                        "Saved per-entry result: %s (cost~%.1fs CPU)", saved_path, cost_cpu
-                    )
-                except Exception as save_exc:
-                    logger.warning(
-                        "Failed to save per-entry result for %s/%s: %s",
-                        target_id, state, save_exc,
-                    )
-
+                self._save_target_result(tr, config, tier, cost_cpu=cost_cpu)
                 return target_id, state, poses, elapsed, error
 
             except Exception as exc:
@@ -2627,35 +2661,11 @@ class DatasetRunner:
             else:
                 completed_targets.add(target_id)
 
-            logger.debug(
-                "Entry %s/%s: %d poses in %.1fs",
-                target_id, state, len(poses), elapsed,
-            )
-
-        # P3: emit grand canonical summary for ligands that have grand_log_Z (e.g. from multi-ligand on receptor or grand datasets)
-        # Group by target (ligand), use conc from config, compute Xi, p etc using the module.
-        grand_summary: Dict[str, Dict[str, float]] = {}
-        for target_id, state, poses, elapsed, error in results:
-            if not error and poses:
-                logz = getattr(poses[0], 'ensemble_log_Z', None)
-                if logz is not None:
-                    conc = getattr(config, 'ligand_concs', {}).get(target_id, getattr(config, 'default_conc_M', 1.0))
-                    try:
-                        from ..grand_canonical import compute_grand_partition
-                        g = compute_grand_partition([(target_id, logz, conc)], temperature_K=298.0)
-                        p_bind = g.binding_probability(target_id) if hasattr(g, 'binding_probability') else (math.exp(logz + math.log(conc)) / math.exp(g.log_Xi()) if conc > 0 else 0)
-                        grand_summary[target_id] = {
-                            'log_Z': logz,
-                            'conc_M': conc,
-                            'log_Xi': g.log_Xi(),
-                            'p_bind': p_bind,  # legacy alias of p_bind_like
-                            'p_bind_like': p_bind,  # CF-proxy occupancy; not calibrated ΔG
-                        }
-                    except Exception as e:
-                        logger.debug("P3 grand summary compute skip for %s: %s", target_id, e)
-        if grand_summary:
-            dr.grand_summary = grand_summary
-            logger.info("P3: emitted grand summary for %d ligands", len(grand_summary))
+                if not self.dry_run and any(p.ensemble_log_Z is not None for p in poses):
+                    names = list(dict.fromkeys(p.ligand_id for p in poses))
+                    dr.grand_summary.update(self._grand_summary(
+                        config, target_id, state, poses, self._doses(config, target_id, names), eff_temp,
+                    ))
 
         completed = sorted(completed_targets - failed_targets)
         failed = sorted(failed_targets)
@@ -2965,22 +2975,14 @@ class DatasetRunner:
         out_path = output_dir / f"{dr.config.slug}_tier{dr.tier}.json"
         out_path.write_text(json.dumps(dr.to_dict(), indent=2))
         logger.info("Dataset result saved: %s", out_path)
-        if getattr(dr, "grand_summary", None):
+        if dr.grand_summary:
             csv_path = output_dir / f"{dr.config.slug}_tier{dr.tier}_grand_summary.csv"
-            try:
-                rows = []
-                for lid, info in sorted(dr.grand_summary.items()):
-                    row = {"ligand": lid}
-                    row.update({k: info.get(k) for k in ("log_Z", "conc_M", "log_Xi", "p_bind", "p_bind_like") if k in info})
-                    rows.append(row)
-                if rows:
-                    with open(csv_path, "w", newline="") as fh:
-                        w = csv.DictWriter(fh, fieldnames=rows[0].keys())
-                        w.writeheader()
-                        w.writerows(rows)
-                    logger.info("P3 grand CSV saved: %s", csv_path)
-            except Exception as e:
-                logger.debug("P3 grand CSV emission skipped: %s", e)
+            rows = [row for _, row in sorted(dr.grand_summary.items())]
+            with csv_path.open("w", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            logger.info("Grand summary saved: %s", csv_path)
 
     # ------------------------------------------------------------------
     # Per-entry (per-target) persistence — the new automated model
@@ -3010,7 +3012,7 @@ class DatasetRunner:
         """
         if protocol is None and not self.dry_run:
             protocol = EngineProtocol.resolve(
-                self.binary, self._effective_temperature(config.slug), config.matrix_pin_md5,
+                self.binary, self._dataset_temperature(config), config.matrix_pin_md5,
             )
         spec = asdict(config)
         for key in ("expected_baselines", "published_baselines", "published_source", "baseline_tolerance", "metrics"):
@@ -3028,15 +3030,17 @@ class DatasetRunner:
             "binary": self._resolve_binary(),
             "binary_sha256": _file_sha256(Path(self._resolve_binary())),
             "requested_temperature": self.temperature,
-            "temperature": self._effective_temperature(config.slug),
+            "temperature": self._dataset_temperature(config),
             "matrix_path": str(protocol.matrix_path) if protocol else None,
             "matrix_md5": protocol.matrix_md5 if protocol else None,
             "default_conc_M": self.default_conc_M,
+            "explicit_conc": self._explicit_conc,
             "ranking_objective": self.ranking_objective,
             "omp_threads": self.omp_threads,
             "scorer_source_sha256": {
-                name: _file_sha256(Path(__file__).with_name(name))
-                for name in ("runner.py", "metrics.py", "data_paths.py", "engine_protocol.py")
+                name: _file_sha256(Path(__file__).parent / name)
+                for name in ("runner.py", "metrics.py", "data_paths.py", "engine_protocol.py",
+                             "competition.py", "../grand_canonical.py")
             },
             "entry_timeout_seconds": self.entry_timeout_seconds,
             "dry_run": self.dry_run,
@@ -3098,7 +3102,8 @@ class DatasetRunner:
             "poses": [p.to_dict() if hasattr(p, "to_dict") else p.__dict__ for p in tr.poses],
             "success": tr.success,
             "grand_log_Z": getattr(tr, 'grand_log_Z', None),
-            "grand_xi": getattr(tr, 'grand_xi', None),
+            "grand_xi": tr.grand_xi,
+            "grand_summary": tr.grand_summary,
             "conc_M": getattr(tr, 'conc_M', 1.0),
             # Was the configured generation budget actually consumed? Recorded so a
             # truncated run cannot be mistaken for a complete one.
@@ -3162,6 +3167,20 @@ class DatasetRunner:
                 subtraction = (pose.entropy or 0.0) if self.ranking_objective == "legacy_cf_minus_s" else pose.entropy_correction
                 if not math.isclose(pose.total_score, pose.enthalpy_score - subtraction, rel_tol=1e-12, abs_tol=1e-12):
                     raise ValueError("cached score disagrees with declared ranking objective")
+            summary = {}
+            if poses and not self.dry_run:
+                inputs = expected["inputs"]
+                names = ([Path(record["path"]).stem for record in inputs[1:]] if inputs
+                         else list(dict.fromkeys(p.ligand_id for p in poses)))
+                doses = self._doses(config, target_id, names)
+                summary = self._grand_summary(config, target_id, structural_state, poses, doses,
+                                              expected["protocol"]["temperature"])
+                first_row = next(iter(summary.values()), {})
+                if (data.get("grand_summary") != summary
+                        or data.get("grand_xi") != first_row.get("log_Xi")
+                        or data.get("grand_log_Z") != (first_row.get("log_Z") if len(summary) == 1 else None)
+                        or data.get("conc_M") != (next(iter(doses.values())) if len(doses) == 1 else None)):
+                    raise ValueError("checkpoint competition summary or dose does not match its ensembles")
             for evidence_key in ("early_termination", "early_exit_params", "entry_exit_codes", "entry_timeouts"):
                 if not isinstance(data.get(evidence_key), dict):
                     raise ValueError(f"checkpoint lacks {evidence_key} provenance")
@@ -3174,6 +3193,7 @@ class DatasetRunner:
                 grand_log_Z=data.get("grand_log_Z"),
                 conc_M=data.get("conc_M", 1.0),
                 grand_xi=data.get("grand_xi"),
+                grand_summary=summary,
                 # Carried across resume: an entry reloaded from cache that lost
                 # its termination record would read as "no record", which is the
                 # exact conflation with a full-budget run this tracking exists
@@ -3317,7 +3337,10 @@ class DatasetRunner:
             )
         config = self.load_dataset_config(yaml_path)
         metrics = [metric] if metric else None
-        return self.run_dataset(config, tier=tier, metric_subset=metrics)
+        result = self.run_dataset(config, tier=tier, metric_subset=metrics)
+        if self._mpi_root:
+            self._save_dataset_result(result)
+        return result
 
     def generate_report(self, results: List[DatasetResult]) -> Tuple[dict, str]:
         """Generate JSON dict and Markdown string from a list of results.

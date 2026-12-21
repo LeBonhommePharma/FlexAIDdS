@@ -1,6 +1,8 @@
 """Direct-mode protocol and pose parser controls. No docking or external files."""
 
+import csv
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,7 +38,7 @@ def engine(monkeypatch, tmp_path):
                        f"matrix_md5={fake.matrix_md5}\n")
         if ligand in fake.log_z:
             output += (f"[GRAND] log_Z={fake.log_z[ligand]:.17g} ligand=ga-ligand n_modes=2 "
-                       f"conc={concentration:.17g} temperature_K={temperature}\n")
+                       f"conc={concentration:.17g} temperature_K={temperature} claim_validity=proxy_only\n")
             # The rounded display is diagnostic only.
             output += f"[GRAND] ga-ligand: log_Z={fake.log_z[ligand]:.6g} p_bind=0 dG=0\n"
         output += fake.grand_override
@@ -159,3 +161,154 @@ def test_partial_protocol_error_keeps_run_inconclusive_after_resume(engine):
     cached = engine.runner.run_dataset(engine.config)
     assert cached.entry_errors == result.entry_errors
     assert _benchmark_inconclusive_reasons([cached])
+
+
+def test_shared_partition_doses_evidence_and_resume(engine):
+    (engine.config.data_dir / "REC" / "B.mol2").write_text("synthetic ligand\n")
+    engine.config.ligand_concs = {"B": 1e-6, "A": 1e-6}
+    engine.log_z = {"A": math.log(1e8), "B": math.log(1e7)}
+    result = engine.runner.run_dataset(engine.config)
+    assert sorted(engine.calls) == [("A", 1e-6, 310), ("B", 1e-6, 310)]
+    assert result.targets_completed == ["REC"]
+    a, b = (result.grand_summary[f"REC/holo/{name}"] for name in ("A", "B"))
+    assert a["p_bind_like"] == pytest.approx(100 / 111)
+    assert b["p_bind_like"] == pytest.approx(10 / 111)
+    assert a["log_Xi"] == b["log_Xi"] == pytest.approx(math.log(111))
+    assert a["p_empty"] == pytest.approx(1 / 111)
+    assert a["mean_occupancy"] == pytest.approx(110 / 111)
+    assert a["log_selectivity"] == pytest.approx(math.log(10))
+    assert a["log_intrinsic_selectivity"] == pytest.approx(math.log(10))
+    assert a["temperature_K"] == 310
+    assert a["claim_validity"] == "proxy_only"
+
+    engine.runner._save_dataset_result(result)
+    base = engine.runner.results_dir
+    persisted = json.loads((base / "protocol_tier2.json").read_text())
+    assert persisted["grand_summary"] == result.grand_summary
+    with (base / "protocol_tier2_grand_summary.csv").open() as fh:
+        records = list(csv.DictReader(fh))
+    assert [row["ligand"] for row in records] == ["A", "B"]
+    assert all(float(row["log_Xi"]) == a["log_Xi"] for row in records)
+    cache = json.loads(checkpoint(engine).read_text())
+    assert cache["grand_summary"] == result.grand_summary
+    assert cache["grand_log_Z"] is None and cache["conc_M"] is None
+    assert cache["grand_xi"] == a["log_Xi"]
+    engine.runner.resume = True
+    assert engine.runner.run_dataset(engine.config).grand_summary == result.grand_summary
+    assert len(engine.calls) == 2
+    cache["grand_summary"]["REC/holo/A"]["p_bind"] = 0.5
+    checkpoint(engine).write_text(json.dumps(cache))
+    with pytest.raises(ValueError, match="summary or dose"):
+        engine.runner.run_dataset(engine.config)
+    engine.config.ligand_concs["A"] = 1e-9
+    with pytest.raises(ValueError, match="protocol differs"):
+        engine.runner.run_dataset(engine.config)
+
+
+def test_real_example_manifest_keeps_repeated_sets_separate(engine):
+    manifest = Path(__file__).resolve().parents[2] / "benchmarks/datasets/competition_example.yaml"
+    engine.runner.datasets_dir = manifest.parent
+    engine.runner.cache_dir = engine.config.data_dir
+    config = engine.runner.load_dataset_config(manifest)
+    assert len(config.targets) == 3
+    assert config.ligand_concs == {}
+    for condition in config.competition_sets.values():
+        folder = config.data_dir / condition.receptor
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "receptor.pdb").write_text("END\n")
+        for name in condition.doses:
+            (folder / f"{name}.mol2").write_text("synthetic ligand\n")
+            engine.log_z[name] = 0.0
+    engine.log_z.update(ligA_tight=math.log(1e8), ligB_weak=math.log(1e7))
+    result = engine.runner.run_single(config.slug)
+    assert result.targets_failed == []
+    assert len(engine.calls) == len(result.grand_summary) == 7
+    assert all(temperature == 298 for _, _, temperature in engine.calls)
+    assert sorted(c for name, c, _ in engine.calls if name == "ligA_tight") == [1e-9, 1e-6]
+    a, b = (result.grand_summary[f"example_kinase_A__set-{i}/holo/ligA_tight"] for i in (1, 2))
+    assert a["p_bind"] == pytest.approx(100 / 111)
+    assert b["p_bind"] == pytest.approx(0.1 / 11.1)
+    assert a["log_intrinsic_selectivity"] == b["log_intrinsic_selectivity"]
+    assert b["log_selectivity"] == pytest.approx(math.log(0.01))
+    assert (engine.runner.results_dir / "competition_example_tier2_grand_summary.csv").is_file()
+
+
+@pytest.mark.parametrize("override", [
+    "", "[GRAND] ga-ligand: log_Z=1.2 p_bind=0.1\n",
+    "[GRAND] log_Z=10 ligand=ga-ligand n_modes=2 conc=1e-9 temperature_K=310\n",
+    "[GRAND] log_Z=10 ligand=ga-ligand n_modes=2 conc=1e-6 temperature_K=305\n",
+    "[GRAND] log_Z=10 ligand=other n_modes=2 conc=1e-6 temperature_K=310\n",
+    "[GRAND] log_Z=nan ligand=ga-ligand n_modes=2 conc=1e-6 temperature_K=310\n",
+    "[GRAND] log_Z=10 ligand=ga-ligand n_modes=0 conc=1e-6 temperature_K=310\n",
+])
+def test_explicit_competition_requires_the_exact_ensemble(engine, override):
+    engine.config.ligand_concs = {"A": 1e-6}
+    engine.grand_override = override
+    result = engine.runner.run_dataset(engine.config)
+    assert result.targets_failed == ["REC"]
+    assert result.entry_errors and not result.grand_summary and result.total_poses == 0
+
+
+def test_incomplete_competition_cannot_renormalize_away_the_other_ligand(engine):
+    (engine.config.data_dir / "REC" / "B.mol2").write_text("synthetic ligand\n")
+    engine.log_z = {"A": 0.0}
+    result = engine.runner.run_dataset(engine.config)
+    assert result.targets_failed == ["REC"]
+    assert result.total_poses == 0 and not result.grand_summary
+    assert "log_Z" in result.entry_errors["REC/holo"]
+
+
+def test_cli_default_dose_with_yaml_overrides_and_zero_log_z(engine, tmp_path):
+    manifest = tmp_path / "protocol.yaml"
+    manifest.write_text("docking_mode: specialized\nslug: protocol\ntargets: [REC]\nligand_concs: {B: 0.5}\n"
+                        "ligands:\n  - {ligand_id: C, conc_M: 0.125}\n")
+    config = DatasetConfig.from_yaml(manifest)
+    config.data_dir = engine.config.data_dir
+    for name in ("B", "C"):
+        (config.data_dir / "REC" / f"{name}.mol2").write_text("synthetic ligand\n")
+    engine.log_z = {name: 0.0 for name in ("A", "B", "C")}
+    runner = DatasetRunner(results_dir=tmp_path / "results", binary=engine.runner.binary,
+                           temperature=310, omp_threads=1, n_workers=1, default_conc_M=0.25)
+    result = runner.run_dataset(config)
+    assert sorted(engine.calls) == [("A", 0.25, 310), ("B", 0.5, 310), ("C", 0.125, 310)]
+    assert result.grand_summary["REC/holo/A"]["p_bind"] == pytest.approx(0.25 / 1.875)
+
+
+def test_dry_run_has_no_ensemble_claims(engine):
+    engine.runner.dry_run = True
+    result = engine.runner.run_dataset(engine.config)
+    assert result.total_poses > 0
+    assert result.grand_summary == {}
+    assert not engine.calls
+
+
+def test_reordering_competitors_preserves_probabilities_and_identity(engine, tmp_path):
+    manifest = tmp_path / "protocol.yaml"
+    manifest.write_text(
+        "docking_mode: specialized\nslug: protocol\ncompetition_sets:\n"
+        "  - receptor_id: REC\n    set_id: set1\n    site_id: pocket\n    replicate: 2\n"
+        "    ligands:\n      - ligand_id: A\n      - ligand_id: B\n"
+    )
+    config = DatasetConfig.from_yaml(manifest)
+    config.data_dir = engine.config.data_dir
+    (config.data_dir / "REC" / "B.mol2").write_text("synthetic ligand\n")
+    engine.log_z = {"A": -900.0, "B": 900.0}
+    first = engine.runner.run_dataset(config)
+    assert len(first.grand_summary) == 2
+    observation = "REC__set1__site-pocket__rep-2"
+    row = first.grand_summary[f"{observation}/holo/B"]
+    assert row["replicate"] == "2" and row["site_id"] == "pocket"
+    assert row["p_bind"] == 1.0 and row["p_empty"] == 0
+    doses = config.competition_sets[observation].doses
+    doses["A"] = doses.pop("A")
+    second = engine.runner.run_dataset(config)
+    assert second.grand_summary == first.grand_summary
+    assert [call[0] for call in engine.calls] == ["A", "B", "B", "A"]
+
+
+@pytest.mark.parametrize("value", ["0", "1001", ".nan", ".inf", "-1"])
+def test_bad_concentration_rejected_before_dispatch(tmp_path, value):
+    manifest = tmp_path / "protocol.yaml"
+    manifest.write_text(f"docking_mode: specialized\nligand_concs: {{A: {value}}}\n")
+    with pytest.raises(ProtocolError, match="concentration"):
+        DatasetConfig.from_yaml(manifest)
