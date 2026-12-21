@@ -1,5 +1,6 @@
 // ParallelDock.cpp — Orchestrator for parallel grid-decomposed docking
 #include "ParallelDock.h"
+#include "GaChromosomeStorage.h"
 #include "fileio.h"
 #include "SerialRegionExecution.h"
 
@@ -137,8 +138,13 @@ RegionResult ParallelDockManager::run_region(
 
     // Extract subgrid for this region
     int sub_num_grd;
-    gridpoint* subgrid = GridDecomposer::extract_subgrid(
-        cleftgrid_, region, sub_num_grd);
+    // GA may replace the subgrid during repartitioning. Own its final pointer
+    // on all exits, including allocation or uniqueness failures inside GA.
+    struct RegionalGrid {
+        gridpoint* points;
+        ~RegionalGrid() { std::free(points); }
+    } grid{GridDecomposer::extract_subgrid(cleftgrid_, region, sub_num_grd)};
+    gridpoint*& subgrid = grid.points;
     if (!subgrid) {
         fprintf(stderr, "ParallelDock: failed to allocate subgrid for region %d\n",
                 region.region_id);
@@ -195,19 +201,8 @@ RegionResult ParallelDockManager::run_region(
     ws.fa.mif_sorted            = nullptr;
     ws.fa.mif_count             = 0;
 
-    // Capture num_chrom for post-GA snapshot cleanup
-    int num_chrom = ws.gb.num_chrom;
-
-    // Do NOT pre-allocate chrom or chrom_snapshot here.
-    // GA() always replaces (*chrom) and (*chrom_snapshot) via its own malloc()
-    // (gaboom.cpp lines ~395 and ~434).  Any pre-allocation is immediately leaked,
-    // costing ~1.27 GB per region (1000 chrom × 3500 gens × genes array).
-    // With 8 OMP threads in parallel this exceeds 18 GB RAM → OOM crash inside OMP.
-    // Passing chrom=nullptr and memchrom=0 is the same as the top.cpp single-GA path;
-    // GA() handles all internal allocation on its own.
-    chromosome* chrom          = nullptr;
-    chromosome* chrom_snapshot = nullptr;
-    genlim*     gene_lim       = nullptr;
+    flexaids::GaChromosomeStorage ga_storage;
+    chromosome*& chrom = ga_storage.population;
     int         memchrom       = 0;
     char        gainpfile[256] = "";
 
@@ -216,8 +211,8 @@ RegionResult ParallelDockManager::run_region(
     // which reads ws.fa.min_opt_par[0] = 1.0, ws.fa.max_opt_par[0] = sub_num_grd-1
     // (patched above), so gene[0] is correctly confined to the subgrid.
     GA(&ws.fa, &ws.gb, &ws.vc,
-       &chrom, &chrom_snapshot,
-       &gene_lim,
+       &chrom, &ga_storage.snapshots,
+       &ga_storage.limits,
        ws.atoms_copy.data(),
        ws.residue_copy.data(),
        &subgrid,
@@ -267,20 +262,6 @@ RegionResult ParallelDockManager::run_region(
     }
     result.num_snapshots = n_snap;
     result.local_thermo = regional_engine.compute();
-
-    // Cleanup: GA() allocated *chrom and *chrom_snapshot via its own malloc().
-    // Use memchrom (updated by GA to num_chrom*2) for chrom loop bound.
-    // gene_lim was allocated by GA() (via (*gene_lim) = malloc(...)) — free it.
-    for (int i = 0; i < memchrom; i++) {
-        if (chrom[i].genes) free(chrom[i].genes);
-    }
-    for (int i = 0; i < num_chrom * (int)ws.gb.max_generations; i++) {
-        if (chrom_snapshot[i].genes) free(chrom_snapshot[i].genes);
-    }
-    free(chrom);
-    free(chrom_snapshot);
-    if (gene_lim) free(gene_lim);
-    free(subgrid);
 
     return result;
 }

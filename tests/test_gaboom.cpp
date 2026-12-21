@@ -9,6 +9,7 @@
 // flexaid.h defines E as a macro which conflicts with GoogleTest templates.
 // Include gtest first, then our headers.
 #include "../LIB/gaboom.h"
+#include "../LIB/GaChromosomeStorage.h"
 #include "../LIB/GaEliteBuffer.h"
 #include "../LIB/GaEvaluationPolicy.h"
 #include "../LIB/GaPopulationReceipt.h"
@@ -49,6 +50,57 @@ struct ChromArray {
 };
 
 } // namespace
+
+TEST(GaStorage, CompactCapacityMatchesTheWriterAndRejectsOverflow) {
+    using Storage = flexaids::GaChromosomeStorage;
+    EXPECT_EQ(Storage::snapshot_capacity(19, 2000), 0);
+    EXPECT_EQ(Storage::snapshot_capacity(20, 2000), 2000);
+    EXPECT_EQ(Storage::snapshot_capacity(1000, 2000), 100000);
+    EXPECT_EQ(Storage::snapshot_capacity(5000, 2000), 500000);
+    EXPECT_EQ(Storage::snapshot_capacity(6857, 2000), 684000);
+    EXPECT_EQ(Storage::snapshot_capacity(0, 2), -1);
+    EXPECT_EQ(Storage::snapshot_capacity(100, -1), -1);
+    const int high = std::numeric_limits<int>::max();
+    EXPECT_EQ(Storage::snapshot_capacity(high, high), -1);
+    EXPECT_EQ(Storage::allocate(high, high), nullptr);
+    EXPECT_EQ(Storage::allocate(0, 3), nullptr);
+    EXPECT_EQ(Storage::allocate(1, -1), nullptr);
+    GB_Global ga{};
+    ga.num_chrom = 10;
+    ga.ssnum = 11;
+    ga.pbfrac = std::numeric_limits<double>::infinity();
+    EXPECT_THROW(flexaids::offspring_count(ga, "STEADY"), FlexAIDException);
+    EXPECT_THROW(flexaids::offspring_count(ga, "BOOM"), FlexAIDException);
+}
+
+TEST(GaStorage, SortedRecordsKeepIndependentGenesAndRingMetadata) {
+    using Storage = flexaids::GaChromosomeStorage;
+    for (int generations : {1, 4}) {
+        Storage owner;
+        owner.population = Storage::allocate(40, 3);
+        owner.snapshots = Storage::allocate(Storage::snapshot_capacity(40, 4), 3);
+        ASSERT_NE(owner.population, nullptr);
+        ASSERT_NE(owner.snapshots, nullptr);
+        for (int gen = 0; gen < generations; ++gen) {
+            for (int i = 0; i < 2; ++i) {
+                auto& c = owner.population[i];
+                c.evalue = 2 * gen + i;
+                c.genes[2] = {int32_t(c.evalue), c.evalue};
+                c.ring_phases[0] = static_cast<float>(c.evalue);
+            }
+            save_snapshot(owner.snapshots + 2 * gen, owner.population, 2, 3);
+        }
+        owner.population[0].genes[2].to_ic = -99.0;
+        const int written = 2 * generations;
+        swap_chrom(&owner.snapshots[0], &owner.snapshots[written - 1]);
+        QuickSort(owner.snapshots, 0, written - 1, true);
+        for (int i = 0; i < written; ++i) {
+            EXPECT_EQ(owner.snapshots[i].genes[2].to_ic, i);
+            EXPECT_EQ(owner.snapshots[i].genes[2].to_int32, i);
+            EXPECT_EQ(owner.snapshots[i].ring_phases[0], i);
+        }
+    }
+}
 
 // ===========================================================================
 // RANDOM NUMBER HELPERS (deterministic overload)
@@ -413,6 +465,68 @@ TEST(GaEvaluation, DeterministicGenerationZeroUsesOneActualWorkerAndStableScores
     omp_set_num_threads(previous_threads);
     omp_set_dynamic(previous_dynamic);
 #endif
+}
+
+class GaReproduction : public ::testing::Test {
+protected:
+    GaScopedEnvironment deterministic{"FLEXAID_DETERMINISTIC", "1"};
+    GaScopedEnvironment cpu{"FLEXAIDDS_FORCE_CPU", "1"};
+    std::unique_ptr<FA_Global> fa = std::make_unique<FA_Global>();
+    GB_Global gb{};
+    VC_Global vc{};
+    atom atoms[2]{};
+    resid residues[2]{};
+    OptRes optres[1]{};
+    optmap map[1]{};
+    genlim limit{};
+    GAContext context;
+    flexaids::GaChromosomeStorage storage;
+    std::function<int32_t()> dice = [] { return 0; };
+    std::unordered_map<size_t, int> duplicates;
+
+    void SetUp() override {
+        map[0].atm = 1;
+        fa->atm_cnt = fa->atm_cnt_real = fa->res_cnt = fa->num_optres = fa->ntypes = fa->npar = 1;
+        fa->optres = optres;
+        fa->map_par = map;
+        fa->temperature = 300;
+        atoms[1].optres = optres;
+        gb.num_chrom = 8;
+        gb.num_genes = 1;
+        gb.duplicates = 1;
+        gb.ssnum = 2;
+        std::strcpy(gb.rep_model, "STEADY");
+        std::strcpy(gb.fitness_model, "LINEAR");
+        limit.max = 63;
+        limit.del = 1;
+        limit.nbin = 64;
+        limit.bin = 1.0 / 64;
+        storage.population = storage.allocate(gb.num_chrom + gb.ssnum, 1);
+        ASSERT_NE(storage.population, nullptr);
+        for (int i = 0; i < gb.num_chrom; ++i) {
+            auto& c = storage.population[i];
+            c.genes[0] = {ictogene(&limit, i), static_cast<double>(i)};
+            c.status = 'n';
+            c.evalue = i;
+            c.fitnes = gb.num_chrom - i;
+        }
+        flexaids_rng::set_master_seed(12345);
+    }
+
+    void advance() {
+        reproduce(fa.get(), &gb, &vc, storage.population, &limit, atoms, residues,
+                  nullptr, gb.rep_model, 0, 0, 0, dice, duplicates,
+                  population_scheduling_target, context);
+    }
+};
+
+TEST_F(GaReproduction, SteadyNeverAliasesParentAndOffspringStorage) {
+    for (int generation = 0; generation < 3; ++generation) {
+        advance();
+        for (int i = 0; i < gb.num_chrom + gb.ssnum; ++i)
+            for (int j = 0; j < i; ++j)
+                EXPECT_NE(storage.population[i].genes, storage.population[j].genes);
+    }
 }
 
 TEST(SwapChrom, SwapsContents) {

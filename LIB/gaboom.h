@@ -134,7 +134,7 @@ struct chromosome_struct{
 	// ── Ring pucker side-channel (LigandRingFlex Phase 2) ──
 	// Plain-old-data arrays so the chromosome stays trivially copyable: it is
 	// allocated with malloc(), bulk-swapped by swap_chrom (struct copy), and
-	// shallow-assigned in the STEADY replacement path — none of which would be
+	// deep-copied in the STEADY replacement path — none of which would be
 	// safe for a heap-owning std::vector member. Ring topology (atom indices,
 	// sugar types, counts) is shared per-complex on FA->ring_flex_template; only
 	// the variable conformer choice travels with each chromosome here.
@@ -267,6 +267,8 @@ typedef struct Cluster_struct DPcluster;
 /*234567890123456789012345678901234567890123456789012345678901234567890*/
 /* 1         2         3         4         5         6         7*/
 /***********************************************************************/
+// Each returned chromosome buffer is a single allocation including gene
+// storage. Free only the array bases or use GaChromosomeStorage as the owner.
 int   GA(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome** chrom_snapshot,genlim** gene_lim,atom* atoms,resid* residue,gridpoint** cleftgrid,char gainpfile[], int* memchrom, cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int, double*), GAContext* ctx = nullptr);
 int   check_state(char* pausefile, char* abortfile, char* stopfile, int interval);
 void  QuickSort(chromosome*, int, int, bool);
@@ -328,7 +330,8 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom,
              char rmodel[], double mutprob, double crossprob, int print,
              std::function<int32_t()> &,
              std::unordered_map<size_t, int> &,
-             cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*));
+             cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
+             GAContext& ctx);
 void  	print_pop(const chromosome* chrom,const genlim* gene_lim,int numc, int numg);
 void  	print_chrom(const chromosome* chrom, int num_genes, int real_flag);
 void  	print_chrom(const gene* genes, int num_genes, int real_flag);

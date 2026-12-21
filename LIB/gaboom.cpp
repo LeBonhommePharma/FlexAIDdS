@@ -1,5 +1,6 @@
 #include "gaboom.h"
 #include "GaPopulationReceipt.h"
+#include "GaChromosomeStorage.h"
 #include "GaEliteBuffer.h"
 #include "GaEvaluationPolicy.h"
 #include "Vcontacts.h"
@@ -287,7 +288,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 #endif
 
 	GB->num_genes=FA->npar;
-	if(GB->num_genes == 0){
+	if(GB->num_genes <= 0){
 		fprintf(stderr,"ERROR: no parameters to optimize.\n");
 		Terminate(1);
 	}
@@ -331,21 +332,18 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		printf("No GA input file — using pre-configured parameters\n");
 	}
 
-	// The search budget determines the result and, until this line, left no
-	// witness on a SUCCESSFUL run: num_chrom appeared only in the
-	// chrom_snapshot-overflow fprintf below, which fires solely when the value
-	// is <= 0.  So "what population did this run use?" was answerable from the
-	// source but never from the run's own output — and the three suppliers
-	// disagree: the gate takes config_defaults.h's 1000, the campaign multiplies
-	// by ceil(n_genes/4), and the legacy path reads NUMCHROM/NUMGENER from gainp.
-	//
-	// Placed AFTER the gainp block deliberately.  Printed before it, this line
-	// would report the pre-file value on the legacy `./FlexAID cfg.inp ga.inp`
-	// path — right for the two harnesses we benchmark and silently wrong for the
-	// third, which is precisely the stale-witness failure this PR exists to
-	// remove.  Here it reports what the GA actually runs with, on every path.
+	// Record effective settings only after the optional legacy file overrides.
 	printf("num_chrom=%d max_generations=%d\n",
 	       GB->num_chrom, GB->max_generations);
+
+	using Storage = flexaids::GaChromosomeStorage;
+	const int snap_count = Storage::snapshot_capacity(GB->num_chrom, GB->max_generations);
+	if (snap_count < 0 || GB->num_genes > MAX_NUM_GENES) {
+		fprintf(stderr, "ERROR: invalid GA sizes (population=%d generations=%d genes=%d).\n",
+		        GB->num_chrom, GB->max_generations, GB->num_genes);
+		Terminate(2);
+	}
+	const int save_num_chrom = Storage::saved_per_generation(GB->num_chrom);
 
 	// Defensive clamp: a zero (or negative) check interval reaches three
 	// integer division / modulo sites in the generation loop below and would
@@ -409,7 +407,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		}
 	}
 
-	if(GB->print_int < 0){ GB->print_int = 1; }
+	if(GB->print_int <= 0){ GB->print_int = 1; }
 
 	//if(GB->rrg_skip > 0){ rrg_skip = GB->rrg_skip; }
 
@@ -424,82 +422,14 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 
 	validate_dups(GB, (*gene_lim), GB->num_genes);
 
-	(*memchrom) = GB->num_chrom;
-	if(strcmp(GB->rep_model,"STEADY")==0){
-		(*memchrom) += GB->ssnum;
-	}else if(strcmp(GB->rep_model,"BOOM")==0){
-		(*memchrom) += (int)(GB->pbfrac*(double)GB->num_chrom);
-	}
-
-	//printf("memchrom=%d\n",(*memchrom));
-	//printf("num_genes=%d\n",GB->num_genes);
-
-	// *** chrom
-	(*chrom) = (chromosome*)malloc((*memchrom)*sizeof(chromosome));
-	if(!(*chrom)){
-		fprintf(stderr,"ERROR: memory allocation error for chrom.\n");
+	const int nnew = flexaids::offspring_count(*GB, GB->rep_model);
+	*memchrom = GB->num_chrom + nnew;
+	*chrom = Storage::allocate(*memchrom, GB->num_genes);
+	*chrom_snapshot = Storage::allocate(snap_count, GB->num_genes);
+	if (!*chrom || (snap_count && !*chrom_snapshot)) {
+		fprintf(stderr, "ERROR: GA allocation failed (live=%d snapshots=%d genes=%d).\n",
+		        *memchrom, snap_count, GB->num_genes);
 		Terminate(2);
-	}
-
-	for(i=0;i<(*memchrom);++i)
-	{
-		(*chrom)[i].genes = (gene*)malloc(GB->num_genes*sizeof(gene));
-
-		if(!(*chrom)[i].genes){
-			fprintf(stderr,"ERROR: memory allocation error for chrom[%d].genes.\n",i);
-			Terminate(2);
-		}
-
-		(*chrom)[i].app_evalue = 0.0;
-		(*chrom)[i].evalue = 0.0;
-		(*chrom)[i].fitnes = 0.0;
-		(*chrom)[i].boltzmann_weight = 0.0;
-		(*chrom)[i].free_energy = 0.0;
-		(*chrom)[i].status = ' ';
-		// Zero ring pucker side-channel (POD; malloc leaves it indeterminate).
-		memset((*chrom)[i].ring_phases, 0, sizeof((*chrom)[i].ring_phases));
-		memset((*chrom)[i].ring_six,    0, sizeof((*chrom)[i].ring_six));
-		memset((*chrom)[i].ring_five,   0, sizeof((*chrom)[i].ring_five));
-	}
-
-	// *** chrom_snapshot
-	// Use std::size_t for the product to prevent 32-bit signed overflow
-	// (e.g., num_chrom=10000 × max_generations=100000 overflows int).
-	const std::size_t snap_count = static_cast<std::size_t>(GB->num_chrom)
-	                              * static_cast<std::size_t>(GB->max_generations);
-	if (GB->num_chrom <= 0 || GB->max_generations <= 0 ||
-	    snap_count > (SIZE_MAX / sizeof(chromosome)))
-	{
-		fprintf(stderr,"ERROR: chrom_snapshot size overflow (num_chrom=%d, max_generations=%d).\n",
-		        GB->num_chrom, GB->max_generations);
-		Terminate(2);
-	}
-	(*chrom_snapshot) = (chromosome*)malloc(snap_count * sizeof(chromosome));
-	if(!(*chrom_snapshot))
-	{
-		fprintf(stderr,"ERROR: memory allocation error for chrom_snapshot (requested %zu bytes).\n",
-		        snap_count * sizeof(chromosome));
-		Terminate(2);
-	}
-
-	for(std::size_t snap_i = 0; snap_i < snap_count; ++snap_i)
-	{
-		(*chrom_snapshot)[snap_i].genes = (gene*)malloc(GB->num_genes*sizeof(gene));
-
-		if(!(*chrom_snapshot)[snap_i].genes){
-			fprintf(stderr,"ERROR: memory allocation error for chrom_snapshot[%zu].genes.\n",snap_i);
-			Terminate(2);
-		}
-
-		(*chrom_snapshot)[snap_i].app_evalue = 0.0;
-		(*chrom_snapshot)[snap_i].evalue = 0.0;
-		(*chrom_snapshot)[snap_i].fitnes = 0.0;
-		(*chrom_snapshot)[snap_i].boltzmann_weight = 0.0;
-		(*chrom_snapshot)[snap_i].free_energy = 0.0;
-		(*chrom_snapshot)[snap_i].status = ' ';
-		memset((*chrom_snapshot)[snap_i].ring_phases, 0, sizeof((*chrom_snapshot)[snap_i].ring_phases));
-		memset((*chrom_snapshot)[snap_i].ring_six,    0, sizeof((*chrom_snapshot)[snap_i].ring_six));
-		memset((*chrom_snapshot)[snap_i].ring_five,   0, sizeof((*chrom_snapshot)[snap_i].ring_five));
 	}
 
 	printf("alpha %lf peaks %lf scale %lf\n",GB->alpha,GB->peaks,GB->scale);
@@ -555,7 +485,6 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	  }
 	*/
 
-	int save_num_chrom = (int)(GB->num_chrom*SAVE_CHROM_FRACTION);
 	int nrejected = 0;
 
 	// Entropy convergence tracking
@@ -1239,21 +1168,10 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		// boom/sharing, guaranteeing the running best is carried forward intact.
 		elite_buffer.restore(*chrom, GB->num_chrom);
 
-		// Fix 6: write snapshots COMPACTLY (stride = save_num_chrom), so the
-		// writer's layout matches what the post-GA thermo reader consumes.
-		// Previously the writer strided by GB->num_chrom while n_chrom_snapshot
-		// (and every downstream reader: QuickSort, StatMechEngine, FastOPTICS,
-		// TQENS) advanced by save_num_chrom and read the compact prefix
-		// [0, n_chrom_snapshot). With save_num_chrom = 5% of num_chrom, only
-		// generation 0's records landed in that prefix; every later generation
-		// was written far past it, leaving the prefix filled with zero-init
-		// chromosomes → predicted_dH = predicted_TdS = 0 in every run. Compact
-		// stride packs gen i at [i*save_num_chrom, (i+1)*save_num_chrom), exactly
-		// the range the reader scans. The allocation (num_chrom*max_generations)
-		// already dwarfs the compact extent (save_num_chrom*max_generations).
-		save_snapshot(&(*chrom_snapshot)[i*save_num_chrom],(*chrom),save_num_chrom,GB->num_genes);
-		n_chrom_snapshot += save_num_chrom;
-
+		if (save_num_chrom > 0) {
+			save_snapshot(*chrom_snapshot + n_chrom_snapshot, *chrom, save_num_chrom, GB->num_genes);
+			n_chrom_snapshot += save_num_chrom;
+		}
 
 		// ── InStreamClustering: merge top-K elites every N generations ──
 		if (((i + 1) % instream_interval == 0) && save_num_chrom > 0) {
@@ -1757,8 +1675,8 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		}
 
 		statmech::Thermodynamics td = sme.compute();
-		printf("--- CF-proxy ensemble diagnostics (T parameter = %.1f K, N = %d records) ---\n",
-		       td.temperature, n_chrom_snapshot);
+		printf("--- CF-proxy ensemble diagnostics (T parameter = %.1f K, N = %zu records) ---\n",
+		       td.temperature, static_cast<std::size_t>(sme.size()));
 		printf("  claim_validity            = proxy_only\n");
 		printf("  F-like proxy          F~  = %10.4f [legacy transform]\n", td.free_energy);
 		printf("  Mean CF proxy       <CF>  = %10.4f [CF units]\n", td.mean_energy);
@@ -2173,7 +2091,7 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom, cons
 
 	// Multi-chain VCT normalisation (see GA() comment for rationale)
 	const int n_receptor_chains = count_receptor_chains(FA, residue);
-	int nnew,p1,p2;
+	int p1,p2;
 
 	gene chrop1_gen[MAX_NUM_GENES];
 	gene chrop2_gen[MAX_NUM_GENES];
@@ -2186,14 +2104,7 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom, cons
 	  std::function<int32_t()> dice = [&](){ return one_to_max_int32(rng); };
 	*/
 
-	if(strcmp(repmodel,"STEADY")==0){
-		nnew = GB->ssnum;
-	}else if(strcmp(repmodel,"BOOM")==0){
-		nnew = (int)(GB->pbfrac*(double)GB->num_chrom);
-	}else{
-		nnew = 0;
-	}
-
+	const int nnew = flexaids::offspring_count(*GB, repmodel);
 	i=0;
 	while(i<nnew){
 
@@ -2365,7 +2276,8 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom, cons
 	if(strcmp(repmodel,"STEADY")==0){
 		// replace the n individuals from the old population with the new one (elitism)
 		QuickSort(chrom,0,GB->num_chrom-1,true);
-		for(i=0;i<nnew;i++) chrom[GB->num_chrom-1-i]=chrom[GB->num_chrom+i];
+		for (i = 0; i < nnew; ++i)
+			copy_chrom(&chrom[GB->num_chrom-1-i], &chrom[GB->num_chrom+i], GB->num_genes);
 		calculate_fitness(FA,GB,VC,chrom,gene_lim,atoms,residue,cleftgrid,
 				  GB->fitness_model,GB->num_chrom,print,target,ctx);
 	}else if(strcmp(repmodel,"BOOM")==0){

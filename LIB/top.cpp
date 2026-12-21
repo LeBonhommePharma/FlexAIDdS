@@ -1,6 +1,7 @@
 #include "TuiColor.h"
 #include "version_info.h"
 #include "gaboom.h"
+#include "GaChromosomeStorage.h"
 #include "top_helpers.h"
 #include "fileio.h"
 #include "flexaid_exception.h"
@@ -53,6 +54,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <cstdint>
@@ -604,7 +606,6 @@ int main(int argc, char **argv){
 	time_t sta_timer,end_timer;
 	struct tm *sta,*end;
 	int sta_val[3],end_val[3];
-	long ct; // computational time
 
 	atom *atoms = NULL;
 	resid *residue = NULL;
@@ -612,9 +613,10 @@ int main(int argc, char **argv){
 	cfstr cf;
 	cfstr* cf_ptr = NULL;
 	rot* rotamer = NULL;
-	chromosome* chrom = NULL;
-	chromosome* chrom_snapshot = NULL;
-	genlim* gene_lim = NULL;
+	flexaids::GaChromosomeStorage ga_storage;
+	chromosome*& chrom = ga_storage.population;
+	chromosome*& chrom_snapshot = ga_storage.snapshots;
+	genlim*& gene_lim = ga_storage.limits;
 	gridpoint* cleftgrid = NULL;
 
 	//flexaid global variables
@@ -3130,6 +3132,7 @@ int main(int argc, char **argv){
 		////////////////////////////////
 
 		// calculate time
+		const auto ga_start = std::chrono::steady_clock::now();
 		sta_timer=time(NULL);
 		sta=localtime(&sta_timer);
 		sta_val[0]=sta->tm_sec;
@@ -3195,12 +3198,8 @@ int main(int argc, char **argv){
 			//
 			// NOTE: in the parallel dock path GA() is never called for the main
 			// chrom pointer, so chrom == NULL here.  Allocate one chromosome.
-			int pd_num_genes = FA->npar;
-
-			chrom = (chromosome*)calloc(1, sizeof(chromosome));
-			if (chrom) {
-				chrom[0].genes = (gene*)calloc(pd_num_genes, sizeof(gene));
-			}
+			const int pd_num_genes = FA->npar + (FA->multi_model && FA->n_models > 1 ? 1 : 0);
+			chrom = ga_storage.allocate(1, pd_num_genes);
 			memchrom = 1;
 
 			int pd_global_grd_idx = -1;
@@ -3221,21 +3220,9 @@ int main(int argc, char **argv){
 				// The regular GA path sets chrom_snapshot, gene_lim, GB->num_genes
 				// automatically. For the parallel dock path we must do it manually.
 
-				// chrom_snapshot: 1 slot only — parallel dock produces exactly 1 best
-				// chromosome. Allocating num_chrom * max_generations = 3,500,000 slots
-				// wastes ~350 MB and causes the cleanup loop to read 3.5M entries
-				// even though only slot 0 has valid genes. The fix: allocate 1, then
-				// patch GB->num_chrom/max_generations to 1 so cleanup iterates once.
-				const int pd_snap_size = 1;
-				chrom_snapshot = (chromosome*)calloc(pd_snap_size, sizeof(chromosome));
+				chrom_snapshot = ga_storage.allocate(1, pd_num_genes);
 				if (chrom_snapshot) {
-					chrom_snapshot[0] = chrom[0];  // shallow copy struct fields
-					chrom_snapshot[0].genes = (gene*)calloc(pd_num_genes, sizeof(gene));
-					if (chrom_snapshot[0].genes) {
-						memcpy(chrom_snapshot[0].genes, chrom[0].genes,
-						       pd_num_genes * sizeof(gene));
-					}
-
+					copy_chrom(chrom_snapshot, chrom, pd_num_genes);
 				} else {
 					fprintf(stderr, "ParallelDock: chrom_snapshot alloc failed\n");
 					n_chrom_snapshot = 0;
@@ -3254,8 +3241,7 @@ int main(int argc, char **argv){
 					n_chrom_snapshot = 0;
 				}
 
-				// Patch GB counters so cleanup loop iterates 1 slot (not 3,500,000).
-				// Downstream code uses n_chrom_snapshot directly; this is safe to do now.
+				// The downstream population consists of just this regional winner.
 				GB->num_chrom = 1;
 				GB->max_generations = 1;
 			}
@@ -3451,49 +3437,20 @@ int main(int argc, char **argv){
 					if (!cma_cfg.write_trace.empty() && !cma_trace.empty()) {
 						cmaes_write_trace_csv(cma_cfg.write_trace, cma_trace);
 					}
-					// Archive size K — each chrom[i].genes / chrom_snapshot[i].genes
-					// is a separate malloc so top.cpp free loops stay correct.
+					// Fill the live slab and deep-copy into a separate snapshot slab.
 					const int arch_n = static_cast<int>(cma_res.archive_genes.size());
 					const int K = std::max(1, std::min(cma_cfg.archive_size,
 						arch_n > 0 ? arch_n : 1));
 					memchrom = K;
-					chrom = (chromosome*)calloc(static_cast<size_t>(K), sizeof(chromosome));
-					chrom_snapshot = (chromosome*)calloc(static_cast<size_t>(K), sizeof(chromosome));
-					// Temporary contiguous storage for cmaes_fill_chromosomes only;
-					// immediately re-homed into per-slot malloc buffers.
-					gene* tmp_storage = (gene*)calloc(
-						static_cast<size_t>(K) * static_cast<size_t>(GB->num_genes),
-						sizeof(gene));
-					if (!chrom || !chrom_snapshot || !tmp_storage) {
+					chrom = ga_storage.allocate(K, GB->num_genes);
+					chrom_snapshot = ga_storage.allocate(K, GB->num_genes);
+					if (!chrom || !chrom_snapshot) {
 						fprintf(stderr, "ERROR: CMA-ES: chromosome/snapshot allocation failed.\n");
 						n_chrom_snapshot = 0;
 					} else {
-						const int filled = cmaes_fill_chromosomes(
-							cma_res, GB->num_genes, chrom, K, tmp_storage);
-						n_chrom_snapshot = 0;
-						for (int i = 0; i < filled; ++i) {
-							gene* cgenes = (gene*)malloc(
-								static_cast<size_t>(GB->num_genes) * sizeof(gene));
-							gene* sgenes = (gene*)malloc(
-								static_cast<size_t>(GB->num_genes) * sizeof(gene));
-							if (!cgenes || !sgenes) {
-								fprintf(stderr, "ERROR: CMA-ES: gene buffer allocation failed.\n");
-								free(cgenes);
-								free(sgenes);
-								break;
-							}
-							std::memcpy(cgenes, chrom[i].genes,
-								static_cast<size_t>(GB->num_genes) * sizeof(gene));
-							std::memcpy(sgenes, chrom[i].genes,
-								static_cast<size_t>(GB->num_genes) * sizeof(gene));
-							chrom[i].genes = cgenes;
-							chrom_snapshot[i] = chrom[i];
-							chrom_snapshot[i].genes = sgenes;
-							++n_chrom_snapshot;
-						}
-						free(tmp_storage);
-						// Patch counters so free(chrom_snapshot) walks K slots, not
-						// num_chrom * max_generations (ParallelDock uses the same fix).
+						n_chrom_snapshot = cmaes_fill_chromosomes(
+							cma_res, GB->num_genes, chrom, K, chrom[0].genes);
+						save_snapshot(chrom_snapshot, chrom, n_chrom_snapshot, GB->num_genes);
 						GB->num_chrom = std::max(1, n_chrom_snapshot);
 						GB->max_generations = 1;
 						printf("[SEARCH] backend=cmaes evals=%d n_snap=%d best_cf=%.6f "
@@ -3525,17 +3482,9 @@ int main(int argc, char **argv){
 			printf("GA:Start time =%0d:%0d:%0d\n",sta_val[2],sta_val[1],sta_val[0]);
 			printf("GA:End time   =%0d:%0d:%0d\n",end_val[2],end_val[1],end_val[0]);
       
-			ct=0;
-			if (sta_val[0]>end_val[0]){
-				end_val[1]--;
-				end_val[0]+=60;
-			}
-			if (sta_val[1]>end_val[1]){
-				end_val[2]--;
-				end_val[1]+=60;
-			}
-			ct+=((end_val[0]-sta_val[0])+(end_val[1]-sta_val[1])*60);
-      
+			const long ct = static_cast<long>(std::chrono::duration_cast<std::chrono::seconds>(
+			    std::chrono::steady_clock::now() - ga_start).count());
+
 			printf("GA Computational time %ld sec (%4.2f min)\n",ct,(double)ct/60.0);
       
 			printf("atoms recalculated=%d\n",FA->recalci);
@@ -3706,24 +3655,6 @@ int main(int argc, char **argv){
 	// free up memory allocated using malloc//
 	//////////////////////////////////////////
 	printf("free-ing up memory\n");
-	
-	// Genes properties
-	if(gene_lim != NULL) free(gene_lim);
-	
-	// Chromosomes
-	if(chrom != NULL){
-		for(i=0;i<memchrom;++i){
-			if(chrom[i].genes != NULL) free(chrom[i].genes);
-		}
-		free(chrom);
-	}
-	
-	if(chrom_snapshot != NULL){
-		for(i=0;i<(GB->num_chrom*GB->max_generations);++i){
-			if(chrom_snapshot[i].genes != NULL) free(chrom_snapshot[i].genes);
-		}
-		free(chrom_snapshot);
-	}
 	
 	// Vcontacts
 	if(VC->Calc != NULL) {
