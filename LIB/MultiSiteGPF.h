@@ -8,13 +8,15 @@
 //   - Independent: Ξ = Π_s Ξ_s
 //   - Cooperatively coupled: extra ω terms for simultaneous occupancy
 //
-// Cooperativity model:
-//   Ξ = Π_s (1 + Σ_i z_is·Z_is) + Σ_pairs ω_ab · (z_a·Z_a)(z_b·Z_b) + ...
+// Cooperativity model (exact over occupancy bitmasks σ ∈ {0,1}^S):
+//   Ξ = Σ_{σ∈{0,1}^S} (Π_{s: σ_s=1} B_s) · (Π_{a<b: σ_a=σ_b=1} ω_ab)
+//   where B_s = Σ_i z_is·Z_is.
 //
-// where ω_ab > 1 for positive cooperativity, < 1 for negative.
+// where ω_ab > 1 for positive cooperativity, 0 < ω_ab < 1 for negative,
+// ω_ab = 1 for independent, and ω_ab = 0 for strict steric exclusion.
 //
-// Thread-safe: each site's GPF manages its own lock; the MultiSiteGPF
-// adds a separate lock for the coupling matrix.
+// Thread-safe: coupling_mtx_ protects sites_, site_name_to_idx_, and coupling_,
+// and is always acquired before any per-site GrandPartitionFunction::mtx_.
 //
 // Copyright 2026 Le Bonhomme Pharma
 // SPDX-License-Identifier: Apache-2.0
@@ -64,8 +66,9 @@ public:
 
     /// Set cooperativity factor between two sites.
     /// ω > 1: positive cooperativity (binding at one site enhances the other)
-    /// ω < 1: negative cooperativity (binding at one site inhibits the other)
+    /// 0 < ω < 1: negative cooperativity (binding at one site inhibits the other)
     /// ω = 1: independent (default)
+    /// ω = 0: strict steric exclusion (simultaneous occupancy forbidden)
     void set_cooperativity(int site_a, int site_b, double omega);
 
     /// Get cooperativity factor between two sites (default 1.0).
@@ -110,9 +113,9 @@ private:
 
     // Coupling matrix: coupling_[a][b] = ω_ab (symmetric)
     std::vector<std::vector<double>> coupling_;
-    mutable std::mutex coupling_mtx_;  // protects coupling_ reads/writes
+    mutable std::mutex coupling_mtx_;  // protects sites_, site_name_to_idx_, and coupling_
 
-    void validate_site_idx(int idx) const;
+    void validate_site_idx(int idx) const;  // caller must hold coupling_mtx_
 };
 
 } // namespace target

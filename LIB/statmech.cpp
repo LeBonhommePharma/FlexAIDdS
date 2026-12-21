@@ -586,6 +586,8 @@ std::vector<double> StatMechEngine::selection_weights() const {
 // ΔG = F_this − F_ref = −kT (ln Z_this − ln Z_ref)
 
 double StatMechEngine::delta_G(const StatMechEngine& reference) const {
+    if (std::fabs(reference.T_ - T_) > 1e-6)
+        throw std::invalid_argument("StatMechEngine::delta_G: temperature mismatch between ensembles");
     auto this_th = this->compute();
     auto ref_th  = reference.compute();
     double kT = kB_kcal * T_;
@@ -595,6 +597,8 @@ double StatMechEngine::delta_G(const StatMechEngine& reference) const {
 // ─── Helmholtz convenience ───────────────────────────────────────────────────
 
 double StatMechEngine::helmholtz(std::span<const double> energies, double T) {
+    if (!std::isfinite(T) || T <= 0.0)
+        throw std::invalid_argument("helmholtz: temperature must be finite and > 0");
     if (energies.empty())
         throw std::invalid_argument("helmholtz: empty energy list");
     double beta = 1.0 / (kB_kcal * T);
@@ -655,6 +659,8 @@ std::vector<WHAMBin> StatMechEngine::boltzmann_pmf(
     int    max_iter,
     double tolerance)
 {
+    if (!std::isfinite(temperature) || temperature <= 0.0)
+        throw std::invalid_argument("boltzmann_pmf: temperature must be finite and > 0");
     if (energies.size() != coordinates.size())
         throw std::invalid_argument("boltzmann_pmf: energies and coordinates size mismatch");
     if (energies.empty() || n_bins <= 0)
@@ -715,7 +721,9 @@ std::vector<WHAMBin> StatMechEngine::boltzmann_pmf(
         }
     }
 
-    // Free energy per bin: F_b = −kT ln( weighted_count_b / raw_count_b )
+    // Free energy per bin: F_b = −kT ln( Σ_{i∈b} exp(−β E_i) )
+    // Preserves configurational density-of-states entropy along the reaction
+    // coordinate (do not divide by raw_count[idx]).
     // Empty (unsampled / forbidden) bins receive +infinity so shifting by the
     // occupied minimum never places the global minimum F = 0 in empty space.
     const double kT = kB_kcal * temperature;
@@ -726,7 +734,7 @@ std::vector<WHAMBin> StatMechEngine::boltzmann_pmf(
     for (int b = 0; b < n_bins; ++b) {
         const std::size_t idx = static_cast<std::size_t>(b);
         if (raw_count[idx] > 0.0 && boltz_sum[idx] > 0.0) {
-            const double val = -kT * std::log(boltz_sum[idx] / raw_count[idx]);
+            const double val = -kT * std::log(boltz_sum[idx]);
             f_new[idx] = val;
             if (val < min_occupied) min_occupied = val;
         }
@@ -892,6 +900,7 @@ ThermodynamicBreakdown StatMechEngine::make_breakdown(
     b.has_natural = has_natural;
     b.has_other = has_other;
 
+    fill_IEE(b);
     return b;
 }
 
@@ -1004,6 +1013,9 @@ JointEnsembleResult StatMechEngine::compute_joint_ensemble(
     std::span<const JointMicrostate> microstates,
     double temperature_K)
 {
+    if (!std::isfinite(temperature_K) || temperature_K <= 0.0)
+        throw std::invalid_argument("StatMechEngine::compute_joint_ensemble: temperature must be finite and > 0");
+
     JointEnsembleResult result;
     result.temperature_K = temperature_K;
     result.experimental = true;
@@ -1014,36 +1026,42 @@ JointEnsembleResult StatMechEngine::compute_joint_ensemble(
 
     const double beta = 1.0 / (kB_kcal * temperature_K);
 
-    // Step 1: Compute log-weights for all microstates
+    // Step 1: Compute log-weights for all microstates and aggregate duplicate
+    // (receptor_conformer_id, ligand_pose_id) pairs in log-space.
     const size_t N = microstates.size();
     std::vector<double> log_w(N);
+    std::map<std::pair<int, int>, std::vector<double>> macro_log_w;
     for (size_t i = 0; i < N; ++i) {
         const auto& m = microstates[i];
         log_w[i] = m.log_multiplicity - beta * m.energy.total;
+        macro_log_w[{m.receptor_conformer_id, m.ligand_pose_id}].push_back(log_w[i]);
     }
 
     double logZ = log_sum_exp(log_w);
     result.logZ = logZ;
     result.G_kcal_mol = -kB_kcal * temperature_K * logZ;
 
-    // Step 2: Compute probabilities p(r,i) and accumulate for marginals + moments
-    std::map<int, double> p_receptor;
-    std::map<int, double> p_ligand;
+    // Step 2: Microstate probabilities for exact H and S_joint = kB Σ (-p_i ln p_i + p_i ln g_i),
+    // and aggregated discrete macrostate probabilities p(r, l) for marginals and I(R; L).
     double H = 0.0;
-
     std::vector<double> p(N);
-
     for (size_t i = 0; i < N; ++i) {
         p[i] = std::exp(log_w[i] - logZ);
-        const auto& m = microstates[i];
-
-        H += p[i] * m.energy.total;
-
-        p_receptor[m.receptor_conformer_id] += p[i];
-        p_ligand[m.ligand_pose_id] += p[i];
+        if (p[i] > 0.0) {
+            H += p[i] * microstates[i].energy.total;
+        }
     }
-
     result.H_kcal_mol = H;
+
+    std::map<int, double> p_receptor;
+    std::map<int, double> p_ligand;
+    double S_joint_macro_nats = 0.0;
+    for (const auto& [key, lw_vec] : macro_log_w) {
+        const double p_rl = std::exp(log_sum_exp(lw_vec) - logZ);
+        p_receptor[key.first] += p_rl;
+        p_ligand[key.second] += p_rl;
+        S_joint_macro_nats += safe_entropy(p_rl);
+    }
 
     // Step 3: Convert maps to vectors (sorted by id for determinism)
     std::vector<int> receptor_ids;
@@ -1065,9 +1083,15 @@ JointEnsembleResult StatMechEngine::compute_joint_ensemble(
     }
 
     // Step 4: Entropies (in kcal/mol/K, using kB_kcal)
+    // Include degeneracy entropy p_i * log_multiplicity so G = H - T*S_joint holds identically.
     double S_joint = 0.0;
-    for (double prob : p) {
-        S_joint += safe_entropy(prob);
+    for (size_t i = 0; i < N; ++i) {
+        if (p[i] > 0.0) {
+            S_joint += safe_entropy(p[i]);
+            if (std::isfinite(microstates[i].log_multiplicity)) {
+                S_joint += p[i] * microstates[i].log_multiplicity;
+            }
+        }
     }
     result.S_joint_kcal_mol_K = kB_kcal * S_joint;
 
@@ -1083,9 +1107,9 @@ JointEnsembleResult StatMechEngine::compute_joint_ensemble(
     }
     result.S_ligand_kcal_mol_K = kB_kcal * S_ligand;
 
-    // Step 5: Mutual information I(R;L) = S_R + S_L − S_joint (nats).
-    // The previous S_joint − S_R − S_L sign was the negation of I.
-    result.mutual_information_dimensionless = S_receptor + S_ligand - S_joint;
+    // Step 5: Mutual information I(R;L) = H(R) + H(L) − H(R,L) (nats) over
+    // the discrete (r, l) macrostate probabilities so I(R;L) >= 0 always holds.
+    result.mutual_information_dimensionless = S_receptor + S_ligand - S_joint_macro_nats;
     if (result.mutual_information_dimensionless < 0.0)
         result.mutual_information_dimensionless = 0.0;
 

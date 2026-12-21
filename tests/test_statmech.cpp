@@ -788,6 +788,14 @@ TEST_F(StatMechEngineTest, DeltaGConsistentWithFreeEnergies) {
     EXPECT_NEAR(dG, F_a - F_b, EPSILON);
 }
 
+TEST_F(StatMechEngineTest, DeltaGMismatchedTemperatureThrows) {
+    StatMechEngine engine_a(300.0);
+    StatMechEngine engine_b(310.0);
+    engine_a.add_sample(-10.0);
+    engine_b.add_sample(-10.0);
+    EXPECT_THROW((void)engine_a.delta_G(engine_b), std::invalid_argument);
+}
+
 // ===========================================================================
 // HELMHOLTZ CONVENIENCE FUNCTION
 // ===========================================================================
@@ -812,6 +820,16 @@ TEST_F(StatMechEngineTest, HelmholtzSingleEnergy) {
     std::vector<double> energies = {-10.0};
     double F = StatMechEngine::helmholtz(energies, TEMPERATURE);
     EXPECT_NEAR(F, -10.0, EPSILON);
+}
+
+TEST_F(StatMechEngineTest, HelmholtzInvalidTemperatureThrows) {
+    std::vector<double> energies = {-10.0};
+    EXPECT_THROW((void)StatMechEngine::helmholtz(energies, 0.0), std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::helmholtz(energies, -10.0), std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::helmholtz(energies, std::numeric_limits<double>::quiet_NaN()),
+                 std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::helmholtz(energies, std::numeric_limits<double>::infinity()),
+                 std::invalid_argument);
 }
 
 // ===========================================================================
@@ -1001,6 +1019,38 @@ TEST_F(StatMechEngineTest, BoltzmannPMFEmptyBinsAreInfinityNotZero) {
     // Bin 4 is the shallower populated well -> F = (-8) - (-12) = +4.0 kcal/mol
     EXPECT_GT(bins[4].count, 0.0);
     EXPECT_NEAR(bins[4].free_energy, 4.0, 1e-9);
+}
+
+TEST_F(StatMechEngineTest, BoltzmannPMFUnequalBinCountsPreservesEntropicBasin) {
+    // 100 isoenergetic microstates in bin 0 vs 1 in bin 1:
+    // F_1 - F_0 = -kT ln(1 / 100) = +kT ln(100)
+    std::vector<double> energies(101, -5.0);
+    std::vector<double> coords(101, 0.0);
+    coords[100] = 1.0;
+
+    auto bins = StatMechEngine::boltzmann_pmf(energies, coords, TEMPERATURE, 2);
+    ASSERT_EQ(bins.size(), 2u);
+    EXPECT_DOUBLE_EQ(bins[0].count, 100.0);
+    EXPECT_DOUBLE_EQ(bins[1].count, 1.0);
+
+    const double expected_dF = kB_kcal * TEMPERATURE * std::log(100.0);
+    EXPECT_NEAR(bins[0].free_energy, 0.0, 1e-12);
+    EXPECT_NEAR(bins[1].free_energy, expected_dF, 1e-9);
+}
+
+TEST_F(StatMechEngineTest, BoltzmannPMFInvalidTemperatureThrows) {
+    std::vector<double> energies = {-5.0};
+    std::vector<double> coords = {0.0};
+    EXPECT_THROW((void)StatMechEngine::boltzmann_pmf(energies, coords, 0.0, 1),
+                 std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::boltzmann_pmf(energies, coords, -300.0, 1),
+                 std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::boltzmann_pmf(
+                     energies, coords, std::numeric_limits<double>::quiet_NaN(), 1),
+                 std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::boltzmann_pmf(
+                     energies, coords, std::numeric_limits<double>::infinity(), 1),
+                 std::invalid_argument);
 }
 
 // ===========================================================================
@@ -1378,6 +1428,34 @@ TEST_F(StatMechEngineTest, BreakdownSigmaEMatchesStdEnergy) {
     EXPECT_NEAR(b.sigma_E_kcal_mol, std::sqrt(std::max(0.0, th.mean_energy_sq - th.mean_energy * th.mean_energy)), 1e-9);
 }
 
+TEST_F(StatMechEngineTest, MakeBreakdownPopulatesIEE) {
+    StatMechEngine eng(300.0);
+    eng.add_sample(-10.0);
+    eng.add_sample(-8.0);
+
+    // Without corrections
+    auto b = StatMechEngine::make_breakdown(eng);
+    ASSERT_TRUE(b.has_I_EE);
+    ASSERT_TRUE(std::isfinite(b.I_EE));
+    const double expected_iee =
+        compute_IEE(b.H_eff_kcal_mol, -b.minus_T_S_config_kcal_mol, b.G_config_kcal_mol);
+    EXPECT_NEAR(b.I_EE, expected_iee, 1e-12);
+
+    // With G_vib correction: fill_IEE must use G_config_kcal_mol, not G_total_kcal_mol.
+    auto b_corr = StatMechEngine::make_breakdown(eng, /*G_vib=*/+5.0, /*has_vib=*/true);
+    ASSERT_TRUE(b_corr.has_I_EE);
+    EXPECT_NEAR(b_corr.I_EE, expected_iee, 1e-12);
+    EXPECT_NE(b_corr.G_total_kcal_mol, b_corr.G_config_kcal_mol);
+
+    // Regime sign checks (ΔG = -10 < 0):
+    EXPECT_NEAR(compute_IEE(-10.0, 0.0, -10.0), 1.0, 1e-12);     // pure enthalpy
+    EXPECT_NEAR(compute_IEE(0.0, 10.0, -10.0), -1.0, 1e-12);     // pure entropy
+    EXPECT_GT(compute_IEE(-6.0, 4.0, -10.0), -1.0);              // both favorable
+    EXPECT_LT(compute_IEE(-6.0, 4.0, -10.0), 1.0);
+    EXPECT_GT(compute_IEE(-12.0, -2.0, -10.0), 1.0);             // entropy-opposed
+    EXPECT_LT(compute_IEE(2.0, 12.0, -10.0), -1.0);              // enthalpy-opposed
+}
+
 // ===========================================================================
 // COMPONENT-WISE BOLTZMANN AVERAGES (Task 3)
 // ===========================================================================
@@ -1618,6 +1696,53 @@ TEST_F(StatMechEngineTest, JointEnsemble_MutualInformationNonNegativeAndCorrectS
     EXPECT_GE(res.mutual_information_dimensionless, -1e-12);
     EXPECT_NEAR(res.mutual_information_dimensionless, S_R + S_L - S_J, 1e-9);
     EXPECT_GT(res.mutual_information_dimensionless, 0.5);
+}
+
+TEST_F(StatMechEngineTest, JointEnsembleDegeneracySatisfiesGeqHMinusTS) {
+    // Single microstate with degeneracy g = 10 -> S_joint = kB ln(10), G = H - T*S_joint
+    std::vector<JointMicrostate> single(1);
+    single[0].receptor_conformer_id = 0;
+    single[0].ligand_pose_id = 0;
+    single[0].energy.total = -10.0;
+    single[0].log_multiplicity = std::log(10.0);
+
+    const auto r1 = StatMechEngine::compute_joint_ensemble(single, 300.0);
+    EXPECT_NEAR(r1.S_joint_kcal_mol_K, kB_kcal * std::log(10.0), 1e-12);
+    EXPECT_NEAR(r1.G_kcal_mol, r1.H_kcal_mol - 300.0 * r1.S_joint_kcal_mol_K, 1e-10);
+    EXPECT_GE(r1.mutual_information_dimensionless, 0.0);
+    EXPECT_NEAR(r1.mutual_information_dimensionless, 0.0, 1e-12);
+
+    // Multi-state with duplicate (r, l) pair and nonzero log_multiplicity
+    std::vector<JointMicrostate> dup(3);
+    dup[0].receptor_conformer_id = 0;
+    dup[0].ligand_pose_id = 0;
+    dup[0].energy.total = -10.0;
+    dup[0].log_multiplicity = std::log(10.0);
+
+    dup[1].receptor_conformer_id = 0;
+    dup[1].ligand_pose_id = 0;
+    dup[1].energy.total = -9.5;
+    dup[1].log_multiplicity = std::log(5.0);
+
+    dup[2].receptor_conformer_id = 1;
+    dup[2].ligand_pose_id = 1;
+    dup[2].energy.total = -10.2;
+    dup[2].log_multiplicity = std::log(10.0);
+
+    const auto r2 = StatMechEngine::compute_joint_ensemble(dup, 300.0);
+    EXPECT_NEAR(r2.G_kcal_mol, r2.H_kcal_mol - 300.0 * r2.S_joint_kcal_mol_K, 1e-10);
+    EXPECT_GE(r2.mutual_information_dimensionless, 0.0);
+    EXPECT_GT(r2.mutual_information_dimensionless, 0.5);
+
+    // Invalid temperature throws
+    EXPECT_THROW((void)StatMechEngine::compute_joint_ensemble(single, 0.0), std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::compute_joint_ensemble(single, -10.0), std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::compute_joint_ensemble(
+                     single, std::numeric_limits<double>::quiet_NaN()),
+                 std::invalid_argument);
+    EXPECT_THROW((void)StatMechEngine::compute_joint_ensemble(
+                     single, std::numeric_limits<double>::infinity()),
+                 std::invalid_argument);
 }
 
 TEST_F(StatMechEngineTest, ZeroMultiplicityThrowsRatherThanNaN) {

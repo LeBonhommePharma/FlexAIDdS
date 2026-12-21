@@ -264,15 +264,16 @@ struct ThermodynamicBreakdown {
     // I_EE = (ΔH + T·ΔS) / ΔG
     //
     // Sign convention (binding context):
-    //   ΔH    = H_eff_kcal_mol           (negative = exothermic, favourable)
+    //   ΔH    = H_eff_kcal_mol              (negative = exothermic, favourable)
     //   T·ΔS  = -minus_T_S_config_kcal_mol  (positive = entropic driving force)
-    //   ΔG    = G_total_kcal_mol         (negative = spontaneous binding)
+    //   ΔG    = G_config_kcal_mol           (negative = spontaneous binding)
     //
     // Interpretation (ΔG < 0 for all real binders):
-    //   I_EE > 1  → entropy-assisted   (TΔS adds to enthalpy to drive ΔG)
-    //   I_EE = 1  → pure enthalpy      (TΔS ≈ 0)
-    //   I_EE < 1  → entropy-opposed    (enthalpy must overcome unfavourable ΔS)
-    //   I_EE < 0  → enthalpy-opposed   (entropy-driven binding, rare)
+    //   -1 < I_EE < 1 → both favorable / entropy-assisted (ΔH < 0, TΔS > 0)
+    //   I_EE = +1     → pure enthalpy                     (TΔS = 0)
+    //   I_EE = -1     → pure entropy                      (ΔH = 0)
+    //   I_EE > +1     → entropy-opposed                   (TΔS < 0)
+    //   I_EE < -1     → enthalpy-opposed / entropy-driven (ΔH > 0)
     //
     // has_I_EE = false when |ΔG| < 1e-6 kcal/mol (numerically undefined).
     // DIAGNOSTIC ONLY — never use for ranking.
@@ -344,7 +345,7 @@ inline double compute_IEE(double delta_H,
 inline void fill_IEE(ThermodynamicBreakdown& bd) noexcept
 {
     const double T_dS = -bd.minus_T_S_config_kcal_mol; // T·ΔS (kcal/mol, positive = favourable)
-    bd.I_EE     = compute_IEE(bd.H_eff_kcal_mol, T_dS, bd.G_total_kcal_mol);
+    bd.I_EE     = compute_IEE(bd.H_eff_kcal_mol, T_dS, bd.G_config_kcal_mol);
     bd.has_I_EE = std::isfinite(bd.I_EE);
 }
 
@@ -508,7 +509,7 @@ public:
     // Boltzmann-reweighted free energy profile along a 1D collective
     // coordinate. For each bin b:
     //
-    //     F_b = -kT · ln( Σ_{i∈b} exp(-β E_i) / N_b )
+    //     F_b = -kT · ln( Σ_{i∈b} exp(-β E_i) )
     //
     // This is NOT multi-window WHAM (Kumar et al. 1992). It is a single-
     // window post-hoc reweighting of an existing ensemble — useful for

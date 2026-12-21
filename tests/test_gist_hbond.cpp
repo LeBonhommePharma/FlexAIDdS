@@ -385,3 +385,63 @@ TEST_F(GISTEvaluatorTest, ScoreLigandUsesOneBasedIndexingUpToAtmCnt) {
     const double total = gist.score_ligand(atoms, &FA);
     EXPECT_NEAR(total, 3.0, EPS);
 }
+
+TEST_F(GISTEvaluatorTest, VCFunctionRoutesGistOnlyToGistDesolvNoDoubleCount) {
+    // Regression: vcfunction.cpp previously accumulated gist_desolv_energy into
+    // BOTH cf.gist_desolv and cf.gist, causing 2x GIST double-counting when
+    // BindingMode maps cf.gist_desolv -> energy_components.gist and cf.gist -> water.
+    int n = 27;
+    std::vector<double> dg_data(n, 0.0);
+    std::vector<double> rho_data(n, 0.0);
+    dg_data[13] = 3.0;
+    rho_data[13] = 6.0;
+
+    std::string dg_path = tmp_dir + "/dg_nodbl.dx";
+    std::string rho_path = tmp_dir + "/rho_nodbl.dx";
+    write_dx(dg_path, dg_data);
+    write_dx(rho_path, rho_data);
+    ASSERT_TRUE(gist.load_dx(dg_path, rho_path));
+    gist.divisor = 2.0;
+    gist.weight = 1.0;
+
+    FA_Global FA{};
+    FA.atm_cnt = 1;
+    OptRes lig_opt{};
+    lig_opt.type = 1;
+    lig_opt.cf.gist = 0.0;
+    lig_opt.cf.gist_desolv = 0.0;
+
+    atom atoms[2] = {};
+    atoms[1].optres = &lig_opt;
+    atoms[1].coor[0] = 1.0f; atoms[1].coor[1] = 1.0f; atoms[1].coor[2] = 1.0f;
+    atoms[1].radius = 2.0f;
+
+    const double gist_desolv_energy = -gist.score_ligand(atoms, &FA);
+    EXPECT_NEAR(gist_desolv_energy, -3.0, EPS);
+
+    // Inspect the actual GIST accumulation block in LIB/vcfunction.cpp
+    // (test_gist_hbond does not link vcfunction.cpp).
+    const std::filesystem::path vc_path =
+        std::filesystem::path(__FILE__).parent_path().parent_path() / "LIB" / "vcfunction.cpp";
+    ASSERT_TRUE(std::filesystem::exists(vc_path)) << vc_path.string();
+    std::ifstream in(vc_path);
+    ASSERT_TRUE(in.is_open());
+    const std::string src((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+
+    const std::string marker = "if(FA->use_gist && FA->gist_evaluator != NULL){";
+    const std::size_t start = src.find(marker);
+    ASSERT_NE(start, std::string::npos);
+    const std::size_t end = src.find("break;", start);
+    ASSERT_NE(end, std::string::npos);
+    const std::string block = src.substr(start, end - start);
+
+    EXPECT_NE(block.find("cf.gist_desolv += gist_desolv_energy;"), std::string::npos);
+    EXPECT_EQ(block.find("cf.gist +="), std::string::npos);
+    EXPECT_EQ(block.find("cf.gist="), std::string::npos);
+
+    // Channel-separation check matching BindingMode's mapping.
+    lig_opt.cf.gist_desolv += gist_desolv_energy;
+    EXPECT_DOUBLE_EQ(lig_opt.cf.gist, 0.0);
+    EXPECT_NEAR(lig_opt.cf.gist_desolv, -3.0, EPS);
+}

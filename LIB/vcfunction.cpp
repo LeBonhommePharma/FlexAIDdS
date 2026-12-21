@@ -1797,7 +1797,6 @@ double vcfunction(FA_Global* FA,VC_Global* VC,atom* atoms,resid* residue, std::v
 		for(int j=0; j<FA->num_optres; ++j){
 			if(FA->optres[j].type == 1){
 				FA->optres[j].cf.gist_desolv += gist_desolv_energy;
-				FA->optres[j].cf.gist += gist_desolv_energy;
 				break;
 			}
 		}

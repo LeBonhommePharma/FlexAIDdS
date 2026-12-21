@@ -11,6 +11,7 @@
 #include "statmech.h"
 
 #include <cmath>
+#include <limits>
 #include <thread>
 
 using namespace target;
@@ -51,6 +52,15 @@ TEST(MultiSiteGPF, InvalidSiteAccess) {
     MultiSiteGPF msgpf(300.0);
     EXPECT_THROW(msgpf.site(0), std::invalid_argument);
     EXPECT_THROW(msgpf.add_ligand(0, "A", 5.0), std::invalid_argument);
+}
+
+TEST(MultiSiteGPF, InvalidTemperatureThrows) {
+    EXPECT_THROW((void)MultiSiteGPF(0.0), std::invalid_argument);
+    EXPECT_THROW((void)MultiSiteGPF(-300.0), std::invalid_argument);
+    EXPECT_THROW((void)MultiSiteGPF(std::numeric_limits<double>::quiet_NaN()),
+                 std::invalid_argument);
+    EXPECT_THROW((void)MultiSiteGPF(std::numeric_limits<double>::infinity()),
+                 std::invalid_argument);
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -180,8 +190,34 @@ TEST(MultiSiteGPF, InvalidCooperativityThrows) {
     MultiSiteGPF msgpf(300.0);
     msgpf.add_site("A");
     msgpf.add_site("B");
-    EXPECT_THROW(msgpf.set_cooperativity(0, 1, 0.0), std::invalid_argument);
+    EXPECT_NO_THROW(msgpf.set_cooperativity(0, 1, 0.0));  // steric exclusion
     EXPECT_THROW(msgpf.set_cooperativity(0, 1, -1.0), std::invalid_argument);
+    EXPECT_THROW(msgpf.set_cooperativity(0, 1, std::numeric_limits<double>::quiet_NaN()),
+                 std::invalid_argument);
+    EXPECT_THROW(msgpf.set_cooperativity(0, 1, std::numeric_limits<double>::infinity()),
+                 std::invalid_argument);
+    EXPECT_THROW(msgpf.set_cooperativity(0, 0, 2.0), std::invalid_argument);
+    EXPECT_THROW(msgpf.set_cooperativity(0, 0, 1.0), std::invalid_argument);
+}
+
+TEST(MultiSiteGPF, StericExclusionExact) {
+    // Exact 2-site steric exclusion (ω = 0): Ξ = 1 + B_0 + B_1
+    MultiSiteGPF msgpf(300.0);
+    msgpf.add_site("S0");
+    msgpf.add_site("S1");
+    msgpf.add_ligand(0, "A", 1.5);
+    msgpf.add_ligand(1, "B", 0.7);
+    msgpf.set_cooperativity(0, 1, 0.0);
+
+    const double B0 = std::exp(1.5);
+    const double B1 = std::exp(0.7);
+    const double Xi_expected = 1.0 + B0 + B1;
+
+    EXPECT_NEAR(msgpf.log_Xi(), std::log(Xi_expected), 1e-12);
+    EXPECT_NEAR(msgpf.site_occupancy(0), B0 / Xi_expected, 1e-12);
+    EXPECT_NEAR(msgpf.site_occupancy(1), B1 / Xi_expected, 1e-12);
+    EXPECT_NEAR(msgpf.binding_probability(0, "A"), B0 / Xi_expected, 1e-12);
+    EXPECT_NEAR(msgpf.binding_probability(1, "B"), B1 / Xi_expected, 1e-12);
 }
 
 TEST(MultiSiteGPF, DefaultCooperativityIsOne) {
@@ -347,4 +383,69 @@ TEST(MultiSiteGPF, CrossSiteSelectivityUsesSecondBestSite) {
     EXPECT_EQ(r.best_site_idx, 0);
     const double expected_ratio = r.site_probabilities[0] / r.site_probabilities[1];
     EXPECT_NEAR(r.best_site_selectivity, expected_ratio, 1e-10);
+}
+
+TEST(MultiSiteGPF, CrossSiteSelectivityExtremeDoesNotReturnZero) {
+    // Overflow ratio: best_prob > 0, second_best_prob underflows to 0
+    {
+        MultiSiteGPF msgpf(300.0);
+        msgpf.add_site("best");
+        msgpf.add_site("far_worse");
+        msgpf.add_ligand(0, "L", 5.0);
+        msgpf.add_ligand(1, "L", -800.0);
+
+        auto analysis = msgpf.cross_site_analysis();
+        ASSERT_EQ(analysis.size(), 1u);
+        const auto& r = analysis[0];
+        EXPECT_EQ(r.best_site_idx, 0);
+        EXPECT_GT(r.best_site_selectivity, 0.0);
+        EXPECT_TRUE(std::isinf(r.best_site_selectivity) && r.best_site_selectivity > 0.0);
+    }
+
+    // Both exp() underflow to 0, yet log-space ratio exp(best_log_p - second_best_log_p) is finite
+    {
+        MultiSiteGPF msgpf(300.0);
+        msgpf.add_site("s0");
+        msgpf.add_site("s1");
+        msgpf.add_ligand(0, "L", -750.0);
+        msgpf.add_ligand(1, "L", -760.0);
+
+        auto analysis = msgpf.cross_site_analysis();
+        ASSERT_EQ(analysis.size(), 1u);
+        const auto& r = analysis[0];
+        EXPECT_EQ(r.best_site_idx, 0);
+        EXPECT_NEAR(r.best_site_selectivity, std::exp(10.0), std::exp(10.0) * 1e-9);
+    }
+}
+
+TEST(MultiSiteGPF, ConcurrentAddSiteAndLogXiStress) {
+    MultiSiteGPF msgpf(300.0);
+    const int n_writers = 4;
+    const int sites_per_writer = 4;
+    std::vector<std::thread> threads;
+
+    for (int w = 0; w < n_writers; ++w) {
+        threads.emplace_back([&, w]() {
+            for (int k = 0; k < sites_per_writer; ++k) {
+                const std::string name = "site_" + std::to_string(w) + "_" + std::to_string(k);
+                const int idx = msgpf.add_site(name);
+                msgpf.add_ligand(idx, "shared_lig", 0.5 * (k + 1));
+            }
+        });
+    }
+
+    for (int r = 0; r < 4; ++r) {
+        threads.emplace_back([&]() {
+            for (int iter = 0; iter < 50; ++iter) {
+                const double lxi = msgpf.log_Xi();
+                EXPECT_TRUE(std::isfinite(lxi));
+                (void)msgpf.num_sites();
+                (void)msgpf.cross_site_analysis();
+            }
+        });
+    }
+
+    for (auto& t : threads) t.join();
+    EXPECT_EQ(msgpf.num_sites(), n_writers * sites_per_writer);
+    EXPECT_TRUE(std::isfinite(msgpf.log_Xi()));
 }
