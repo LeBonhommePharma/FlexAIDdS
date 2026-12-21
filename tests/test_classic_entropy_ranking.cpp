@@ -462,3 +462,29 @@ TEST(SoftBetaGatedElection, SoftBetaDoesNotInventEnergies) {
     EXPECT_EQ(i_cf, 2u);
     EXPECT_EQ(i_sb, 2u);  // S=0 → Ĝ=CF for all singletons
 }
+
+#include "../LIB/DensityPeakDistance.h"
+
+TEST(DensityPeakDistance, EveryPairSurvivesReordering) {
+    using flexaids::density_peak::pair_index;
+    for (std::size_t n = 2; n < 30; ++n) {
+        std::size_t expected = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = i + 1; j < n; ++j) {
+                EXPECT_EQ(pair_index(i, j, n), expected);
+                EXPECT_EQ(pair_index(j, i, n), expected++);
+            }
+        }
+    }
+}
+
+TEST(DensityPeakDistance, ShortAndTiedSamplesDoNotStallOrOverrun) {
+    using flexaids::density_peak::cutoff_from_sorted;
+    EXPECT_FLOAT_EQ(cutoff_from_sorted(nullptr, 0), 0);
+    for (const std::size_t n : {1, 3, 28, 78, 105, 300, 2000}) {
+        std::vector<float> distances(n, 0.25f);
+        EXPECT_FLOAT_EQ(cutoff_from_sorted(distances.data(), n), 0.25f);
+        distances.back() = 3;
+        EXPECT_GE(cutoff_from_sorted(distances.data(), n), 1);
+    }
+}

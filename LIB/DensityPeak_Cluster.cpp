@@ -4,6 +4,7 @@
 #include "ClusterRepMode.h"
 #include "PoseProvenance.h"
 #include "TargetServer.h"
+#include "DensityPeakDistance.h"
 #include <cmath>
 #include <limits>
 #include <string>
@@ -32,8 +33,6 @@ namespace {
 #define Chi(a,d) 	( ((a-d) < 0.0) ? 1 : 0 )
 
 // DEFINED parameters used for Density Peak clustering. Theses parameters will eventually be placed in read_input.c later in the developmnet process. 
-#define NEIGHBORRATELOW 0.01
-#define NEIGHBORRATEHIGH 0.02
 #define EXCLUDE_HALO false
 // Cluster-representative election is now a RUNTIME gate (P2), not a compile-time
 // #define. The DP backend still elects the lowest-CF member (Representative) by
@@ -52,14 +51,13 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 		(flexaids::cluster_rep_mode() == flexaids::ClusterRepMode::CENTER);
 	int i,j,k;
 	bool Hungarian = false;
-	int sizeChrom =  ((num_chrom * num_chrom)-num_chrom)*0.5; // sizeChrom is defined to be the size of the upper-triangular matrix without the main diagonale
 	bool Entropic = ( FA->temperature > 0 ? true : false );
 	float DC = 0.0f;
 	const int nAtoms = residue[atoms[FA->map_par[0].atm].ofres].latm[0] - residue[atoms[FA->map_par[0].atm].ofres].fatm[0] + 1;
 	uint maxDensity;
 	[[maybe_unused]] float mean; float stddev;	int nResults;
 	int nClusters = 0;
-	float maxDist, minDist;
+	float maxDist;
 	float* RMSD;
 	[[maybe_unused]] double Pi;	double partition_function;
 	double boltzmann_origin = 0.0;
@@ -184,7 +182,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 			pChrom->CF = 0.0;
 			pChrom->DP = NULL;
 			pChrom->Distance = 0.0;
-			memset(pChrom->Coord, 0, 3*MAX_ATM_HET);
+			memset(pChrom->Coord, 0, sizeof(pChrom->Coord));
 			if(Entropic && boltzmann_has_origin && std::isfinite(pChrom->Chromosome->app_evalue)) {
 				partition_function += exp((-1.0) * FA->beta *
 				                          (pChrom->Chromosome->app_evalue - boltzmann_origin));
@@ -200,6 +198,16 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 		Terminate(2);
 	}
 
+	// Size the packed matrix after minibatch selection. Unused zero entries
+	// would otherwise corrupt the distance quantiles.
+	const auto sizeChrom = static_cast<std::size_t>(num_chrom) * (num_chrom - 1) / 2;
+	if (sizeChrom > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+		fprintf(stderr, "ERROR: density-peak distance matrix exceeds index range.\n");
+		Terminate(2);
+	}
+	auto pair_index = [num_chrom](int a, int b) {
+		return flexaids::density_peak::pair_index(a, b, num_chrom);
+	};
 	// RMSD matrix memory allocation && initialization with memset()
 	RMSD = (float*) malloc(sizeChrom * sizeof(float));
 	if(RMSD == NULL)
@@ -229,7 +237,9 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 		{
 			double loc_Pi = exp((-1.0) * FA->beta *
 			                    (loc_iChrom->Chromosome->app_evalue - boltzmann_origin)) / partition_function;
-			loc_iChrom->CF = (double) ( loc_Pi * loc_iChrom->Chromosome->app_evalue) + (FA->temperature * loc_Pi * log(loc_Pi));
+			loc_iChrom->CF = loc_Pi > 0.0
+				? loc_Pi * loc_iChrom->Chromosome->app_evalue + FA->temperature * loc_Pi * log(loc_Pi)
+				: 0.0;
 		}
 		else loc_iChrom->CF = loc_iChrom->Chromosome->app_evalue;
 
@@ -238,12 +248,12 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 			ClusterChrom* loc_jChrom = &Chrom[j];
 			// SIMD-accelerated squared distance accumulation
 			float d = flexaids::sum_sq_distances_f(loc_iChrom->Coord, loc_jChrom->Coord, nAtoms * 3);
-			RMSD[K(i,j,num_chrom)] = sqrtf(d/(float)nAtoms);
+			RMSD[pair_index(i, j)] = sqrtf(d/(float)nAtoms);
 		}
 	}
     
 	// (*) Determine Distance
-	DC = getDistanceCutoff(RMSD, sizeChrom);
+	DC = getDistanceCutoff(RMSD, static_cast<int>(sizeChrom));
 	// DC = FA->cluster_rmsd;
 	printf("DC:%g\n",DC);
 
@@ -259,7 +269,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 		for(j = 0; j < num_chrom; ++j)
 		{
 			if(j != i) {
-				int idx = (i < j) ? K(i,j,num_chrom) : K(j,i,num_chrom);
+				const auto idx = pair_index(i, j);
 				local_density += Chi(RMSD[idx], DC);
 			}
 		}
@@ -280,7 +290,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 		{
 			if(j == i) continue;
 			ClusterChrom* loc_jChrom = &Chrom[j];
-			int idx = (i < j) ? K(i,j,num_chrom) : K(j,i,num_chrom);
+			const auto idx = pair_index(i, j);
 			float rmsd_val = RMSD[idx];
 			if(loc_jChrom->Density > loc_iChrom->Density && rmsd_val < loc_minDist && rmsd_val > 0.0f)
 			{
@@ -292,7 +302,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 	}
 
 	// (5) Find Maximal Distance value in data (maxDistance -> maxDist, highest density chrom -> pChrom)
-	for(pChrom=NULL, i=0, maxDist=0.0, maxDensity = 0, k=0; i < num_chrom; ++i)
+	for(pChrom=NULL, i=0, maxDist=0.0, maxDensity = 0; i < num_chrom; ++i)
 	{
 		iChrom = &Chrom[i];
 		if(iChrom->Distance > maxDist) maxDist = iChrom->Distance;
@@ -301,65 +311,24 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 			pChrom = iChrom;
 			maxDensity = pChrom->Density;
 		}
-		if(iChrom->DP == NULL && i) k++;
 		iChrom->PiDi = iChrom->Density * iChrom->Distance;
 	}
 
-	// (5.1) pChrom (which points to the highest density chrom) should not have pChrom->DP defined
-	if(pChrom != NULL)
-	{
-		if(pChrom->DP == NULL)
-		{
-			pChrom->Distance = maxDist;
-			pChrom->PiDi = pChrom->Density * pChrom->Distance;
-			--k;
-		}
-		for(i=0, iChrom=Chrom; i<num_chrom; ++iChrom, ++i)
-		{
-			if(iChrom == pChrom) continue; // skipping the highest density chrom (now pointed by pChrom) because it has been processed in lines 184-188
-			if(iChrom->DP == NULL && iChrom->Density == maxDensity) 
-			{
-				if(RMSD[K(iChrom->index,pChrom->index,num_chrom)] <= DC)
-				{
-					iChrom->DP = pChrom;
-					iChrom->Distance = RMSD[K(iChrom->index,pChrom->index,num_chrom)];
-					iChrom->PiDi = iChrom->Density * iChrom->Distance;
-					--k;
-				}
-				else
-				{
-					iChrom->Distance = maxDist;
-					iChrom->PiDi = iChrom->Density * iChrom->Distance;
-					--k;
-				}
-			}
+	// Step 4 already checked every potential higher-density neighbour.
+	// Tied maxima need one pass. A countdown that excluded index zero and
+	// then subtracted every maximum could become negative and spin forever.
+	if (pChrom != nullptr) {
+		pChrom->Distance = maxDist;
+		pChrom->PiDi = pChrom->Density * maxDist;
+		for (i = 0; i < num_chrom; ++i) {
+			iChrom = &Chrom[i];
+			if (iChrom == pChrom || iChrom->Density != maxDensity) continue;
+			const float distance = RMSD[pair_index(iChrom->index, pChrom->index)];
+			if (distance <= DC) iChrom->DP = pChrom;
+			iChrom->Distance = (distance <= DC) ? distance : maxDist;
+			iChrom->PiDi = iChrom->Density * iChrom->Distance;
 		}
 	}
-
-	// (5.2) Dealing with multiple Chrom->DP == NULL
-	while(k)
-	{
-		i = 0; pChrom = Chrom; // equivalent to pChrom = &Chrom[0]
-		while(pChrom->DP != NULL /* && pChrom->Distance > 0.0*/ && i < num_chrom) { ++pChrom; i++; }
-		if(pChrom->Density == maxDensity) pChrom->Distance = maxDist;
-		else 
-		{
-			minDist = FLT_MAX;
-			for(j=0, jChrom=NULL; j < num_chrom; ++j)
-			{
-				jChrom = &Chrom[j];
-				if(jChrom != pChrom && jChrom->Density > pChrom->Density && RMSD[K(pChrom->index,jChrom->index,num_chrom)] <= minDist && RMSD[K(pChrom->index,jChrom->index,num_chrom)] > 0.0)
-				{
-					minDist = RMSD[K(pChrom->index,jChrom->index,num_chrom)];
-					pChrom->DP = jChrom;
-					pChrom->Distance = minDist;
-				}
-			}
-		}
-		pChrom->PiDi = pChrom->Density * pChrom->Distance;
-		--k;
-	}
-	
 
 	// (5.3) Sort Chrom by decreasing PiDi value
 	QuickSort_ChromCluster_by_lower_Density(Chrom,num_chrom,0,num_chrom-1);
@@ -383,7 +352,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 				for(j = i+1; j < num_chrom; ++j)
 				{
 					jChrom = &Chrom[j];
-					if(RMSD[K(iChrom->index,jChrom->index,num_chrom)] <= DC && jChrom->Cluster > 0)
+					if(RMSD[pair_index(iChrom->index, jChrom->index)] <= DC && jChrom->Cluster > 0)
 					{
 						iChrom->Cluster = jChrom->Cluster;
 					}
@@ -425,7 +394,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 			{
 				for(j=0, jChrom=Chrom; j<num_chrom; ++j, ++jChrom) if(jChrom->Cluster > 0 && jChrom->Cluster != k)
 				{
-					if( RMSD[K(iChrom->index, jChrom->index, num_chrom)] < ( (DC < FA->cluster_rmsd) ? DC : FA->cluster_rmsd) /*&& iChrom->Density > maxDensity*/)
+					if( RMSD[pair_index(iChrom->index, jChrom->index)] < ( (DC < FA->cluster_rmsd) ? DC : FA->cluster_rmsd) /*&& iChrom->Density > maxDensity*/)
 					{
 						iChrom->isBorder = true;
 					}
@@ -474,6 +443,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 	// if(nClusters < FA->max_results) nResults = nClusters;
 	// else nResults = FA->max_results;
 	nResults = nClusters;
+
 	Clust = (DPcluster*) malloc( nResults * sizeof(DPcluster) );
 	// //  dynamically allocated memory check-up
 	if(Clust == NULL) 
@@ -588,8 +558,8 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 				{
 					jClust = &Clust[j];
                     if(!Clust[j].Representative || (output_cluster_center && !Clust[j].Center) ) continue;
-					if(output_cluster_center==true) fprintf(outfile_ptr,"rmsd(%d,%d)=%f\n",i+1,j+1,RMSD[K(iClust->Center->index, jClust->Center->index, num_chrom)]);
-					else fprintf(outfile_ptr,"rmsd(%d,%d)=%f\n",i+1,j+1,RMSD[K(iClust->Representative->index, jClust->Representative->index, num_chrom)]);
+					if(output_cluster_center==true) fprintf(outfile_ptr,"rmsd(%d,%d)=%f\n",i+1,j+1,RMSD[pair_index(iClust->Center->index, jClust->Center->index)]);
+					else fprintf(outfile_ptr,"rmsd(%d,%d)=%f\n",i+1,j+1,RMSD[pair_index(iClust->Representative->index, jClust->Representative->index)]);
 				}
 			} 
 		}
@@ -733,7 +703,7 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
     
     for(i = 0, k = 0; i < num_chrom; ++i)
         for(j = i+1; j < num_chrom; ++j)
-            if(RMSD[K(i,j,num_chrom)] == 0.0 || !RMSD[K(i,j,num_chrom)] || RMSD[K(i,j,num_chrom)] < 0.0001) k++;
+            if(RMSD[pair_index(i, j)] == 0.0 || !RMSD[pair_index(i, j)] || RMSD[pair_index(i, j)] < 0.0001) k++;
 
     printf("there is %d pairwise-chromosomes with similar (x < 0.0001) RMSD values.\n", k);
     
@@ -748,52 +718,10 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 
 float getDistanceCutoff(float* RMSD, int sizeChrom)
 {
-//	int i,j,k;
-	float DC = 0.0f;
-//	int neighbors = 0;
-	float* RMSDsorted;
-	int nLow = NEIGHBORRATELOW * sizeChrom;
-	int nHigh = NEIGHBORRATEHIGH * sizeChrom;
-	RMSDsorted = (float*) malloc( sizeChrom * sizeof(float) );
-	
-	if(RMSDsorted == NULL)
-	{
-		fprintf(stderr,"ERROR: memory allocation error for RMSD matrix copy in DensityPeak_Cluster::getDistanceCutoff().\n");
-		Terminate(2);
-	}
-//    for(i = 0, k = 0; i< num_chrom; ++i)
-//    {
-//        for(j = i+1; j < num_chrom; ++j)
-//        {
-//            RMSDsorted[k] = RMSD[K(i,j,num_chrom)];
-//            ++k;
-//        }
-//    }
-	memcpy(RMSDsorted, RMSD, sizeChrom * sizeof(float));
-	qsort(RMSDsorted, sizeChrom, sizeof(float), DistanceComparator);
-	DC = (RMSDsorted[nLow] + RMSDsorted[nHigh]) * 0.5;
-	// while(neighbors < nLow || neighbors > nHigh)
-	// {
-	// 	neighbors = 0;
-	// 	for(i=0; i<num_chrom-1; ++i)
-	// 	{
-	// 		for(j=0; j<num_chrom; ++j)
-	// 		{
-	// 			if(i==j) continue;
-	// 			if(RMSD[K(i,j,num_chrom)] <= DC) ++neighbors;
-	// 			if(neighbors > nHigh) goto DCPLUS;
-	// 		}
-	// 	}
-	// 	DCPLUS: DC += 0.05;
-	// }
-    while( DC < 1.0 && nHigh < sizeChrom )
-    {
-        nLow = 1.5 * nLow;
-        nHigh = 1.5 * nHigh;
-        DC = (RMSDsorted[nLow] + RMSDsorted[nHigh]) * 0.5;
-    }
-    if(RMSDsorted) { free(RMSDsorted); RMSDsorted = NULL; }
-	return DC;
+	if (!RMSD || sizeChrom <= 0) return 0.0f;
+	std::vector<float> sorted(RMSD, RMSD + sizeChrom);
+	std::sort(sorted.begin(), sorted.end());
+	return flexaids::density_peak::cutoff_from_sorted(sorted.data(), sorted.size());
 }
 
 void QuickSort_Cluster_by_CF(DPcluster* Clust, bool Entropic, int beg, int end)
