@@ -10,6 +10,7 @@
 // Include gtest first, then our headers.
 #include "../LIB/gaboom.h"
 #include "../LIB/GaChromosomeStorage.h"
+#include "../LIB/GaUniqueness.h"
 #include "../LIB/GaEliteBuffer.h"
 #include "../LIB/GaEvaluationPolicy.h"
 #include "../LIB/GaPopulationReceipt.h"
@@ -519,6 +520,40 @@ protected:
                   population_scheduling_target, context);
     }
 };
+
+TEST_F(GaReproduction, ExhaustedLifetimeKeysStopReproductionWithoutRelaxingUniqueness) {
+    gb.duplicates = 0;
+    for (int i = 0; i < gb.num_chrom; ++i)
+        duplicates.emplace(hash_genes(storage.population[i].genes, 1), 1);
+    EXPECT_THROW(advance(), FlexAIDException);
+    EXPECT_EQ(gb.duplicates, 0);
+}
+
+TEST_F(GaReproduction, RepeatedInitializationDrawsCannotStallForever) {
+    gb.duplicates = 0;
+    char method[] = "RANDOM";
+    char file[] = "";
+    EXPECT_THROW(populate_chromosomes(fa.get(), &gb, &vc, storage.population, &limit,
+                 atoms, residues, nullptr, method, population_scheduling_target,
+                 file, 0, 0, 0, dice, duplicates), FlexAIDException);
+    EXPECT_EQ(gb.duplicates, 0);
+}
+
+TEST_F(GaReproduction, ExactKeysCompareDecodedBinsIncludingNegativeValues) {
+    gb.duplicates = 0;
+    limit.min = -32;
+    limit.max = 31;
+    flexaids::GaPhenotypeHistory history;
+    flexaids::GaUniqueProposals proposals(duplicates, &history, &limit, gb);
+    gene negative{0, -1}, zero{0, 0};
+    EXPECT_EQ(hash_genes(&negative, 1), hash_genes(&zero, 1)); // legacy replay
+    EXPECT_TRUE(proposals.accept(&negative, 0, "test"));
+    EXPECT_TRUE(proposals.accept(&zero, 1, "test"));
+    negative.to_int32 = 1;
+    EXPECT_FALSE(proposals.accept(&negative, 2, "test"));
+    history.clear();
+    EXPECT_TRUE(proposals.accept(&negative, 2, "test"));
+}
 
 TEST_F(GaReproduction, SteadyNeverAliasesParentAndOffspringStorage) {
     for (int generation = 0; generation < 3; ++generation) {

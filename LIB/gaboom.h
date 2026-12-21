@@ -308,13 +308,15 @@ void 	close_update_file_ptr(FA_Global* FA, FILE* outfile_ptr);
 
 void  	generate_random_individual(FA_Global* FA, GB_Global* GB, atom* atoms, gene* genes, const genlim* gene_lim,
 				 std::function<int32_t()> &, int from_gene, int to_gene);
+namespace flexaids { class GaPhenotypeHistory; }
 void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chrom,
                         const genlim* gene_lim, atom* atoms,resid* residue,
                         gridpoint* cleftgrid,char method[],
                         cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
                         char file[], long int at, int offset, int print,
                         std::function<int32_t()> &,
-                        std::unordered_map<size_t, int> &);
+                        std::unordered_map<size_t, int> &,
+                        flexaids::GaPhenotypeHistory* exact = nullptr);
 // evals_actual: true count of eval_chromosome() calls since process start (or
 // since the last reset). Incremented inside the definition, so it counts every
 // call site including the concurrent ones. See the block comment at the
@@ -331,7 +333,7 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom,
              std::function<int32_t()> &,
              std::unordered_map<size_t, int> &,
              cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
-             GAContext& ctx);
+             GAContext& ctx, flexaids::GaPhenotypeHistory* exact = nullptr);
 void  	print_pop(const chromosome* chrom,const genlim* gene_lim,int numc, int numg);
 void  	print_chrom(const chromosome* chrom, int num_genes, int real_flag);
 void  	print_chrom(const gene* genes, int num_genes, int real_flag);

@@ -1,6 +1,7 @@
 #include "gaboom.h"
 #include "GaPopulationReceipt.h"
 #include "GaChromosomeStorage.h"
+#include "GaUniqueness.h"
 #include "GaEliteBuffer.h"
 #include "GaEvaluationPolicy.h"
 #include "Vcontacts.h"
@@ -190,14 +191,6 @@ static int count_receptor_chains(FA_Global* FA, const resid* residue,
 }
 
 // Forward declarations for functions defined later in this file
-int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom, const genlim* gene_lim,
-               atom* atoms,resid* residue,gridpoint* cleftgrid,char* repmodel,
-               double mutprob, double crossprob, int print,
-               std::function<int32_t()> & dice,
-               std::unordered_map<size_t, int> & duplicates,
-               cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
-               GAContext& ctx);
-
 void calculate_fitness(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* chrom, const genlim* gene_lim,
                        atom* atoms,resid* residue,gridpoint* cleftgrid,char method[], int pop_size, int print,
                        cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
@@ -463,11 +456,13 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 	//PAUSE;
 
 	std::unordered_map<size_t, int> duplicates;
+	flexaids::GaPhenotypeHistory phenotype_history;
+	auto* exact = flexaids::new_search::phenotype_unique_enabled() ? &phenotype_history : nullptr;
 
 	{
 	flexaids::GaPopulationObservation initial_population_observation;
 	populate_chromosomes(FA,GB,VC,(*chrom),(*gene_lim),atoms,residue,(*cleftgrid),
-			     GB->pop_init_method,target,GB->pop_init_file,at,0,print,dice,duplicates);
+			     GB->pop_init_method,target,GB->pop_init_file,at,0,print,dice,duplicates,exact);
 	// Observe only the completed initial population, before any reproduction.
 	// Repopulations below never overwrite this optional generation-zero receipt.
 	flexaids::write_ga_population_receipt_if_requested(
@@ -796,7 +791,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 
 			//repopulate unselected individuals
 			populate_chromosomes(FA,GB,VC,(*chrom),(*gene_lim),atoms,residue,(*cleftgrid),
-					     GB->pop_init_method,target,GB->pop_init_file,at,popszpartition,print,dice,duplicates);
+					     GB->pop_init_method,target,GB->pop_init_file,at,popszpartition,print,dice,duplicates,exact);
 		}
 
 		print = ( (i+1) % GB->print_int == 0 ) ? 1 : 0;
@@ -1148,6 +1143,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 			if (gran_e && (gran_e[0] == '1' || gran_e[0] == 'y' || gran_e[0] == 'Y' ||
 			               gran_e[0] == 't' || gran_e[0] == 'T')) {
 				duplicates.clear();
+				phenotype_history.clear();
 				static bool s_dup_clear_logged = false;
 				if (!s_dup_clear_logged) {
 					s_dup_clear_logged = true;
@@ -1159,7 +1155,7 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 		}
 
 		nrejected = reproduce(FA,GB,VC,(*chrom),(*gene_lim),atoms,residue,(*cleftgrid),
-				      GB->rep_model,GB->mut_rate,GB->cross_rate,print,dice,duplicates,target,*ctx);
+				      GB->rep_model,GB->mut_rate,GB->cross_rate,print,dice,duplicates,target,*ctx,exact);
 
 		// ── True GA elitism (v27): restore snapshotted elites ──
 		// reproduce() has rebuilt the population (selection/crossover/mutation
@@ -2055,8 +2051,9 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom, cons
 	       std::function<int32_t()> & dice,
 	       std::unordered_map<size_t, int> & duplicates,
                cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
-               GAContext& ctx){
+               GAContext& ctx, flexaids::GaPhenotypeHistory* exact){
 
+	flexaids::GaUniqueProposals proposals(duplicates, exact, gene_lim, *GB);
 	int& nrejected = ctx.nrejected;
 
 	int i,j,k;
@@ -2178,22 +2175,10 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom, cons
 			ring_mutate_chrom(FA, &rc2);
 		}
 
-		// A: phenotype-bin uniqueness when enabled (classic path); default keeps
-		// historical hash_genes on rounded to_ic.
-		const bool pheno_unique = flexaids::new_search::phenotype_unique_enabled();
-		size_t sig1 = pheno_unique && gene_lim
-		                  ? flexaids::new_search::hash_phenotype_bins(
-		                        chrop1_gen, GB->num_genes, gene_lim)
-		                  : hash_genes(chrop1_gen, GB->num_genes);
-		size_t sig2 = pheno_unique && gene_lim
-		                  ? flexaids::new_search::hash_phenotype_bins(
-		                        chrop2_gen, GB->num_genes, gene_lim)
-		                  : hash_genes(chrop2_gen, GB->num_genes);
-
 		/************************************/
 		/****** CHECK DUPLICATION  ********/
 		/************************************/
-		if(GB->duplicates || duplicates.find(sig1) == duplicates.end()){
+		if (proposals.accept(chrop1_gen, i, "reproduction")) {
 
 			/*
 			  if(!FA->useflexdee ||
@@ -2231,13 +2216,12 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom, cons
 				chrom[GB->num_chrom+i].status='n';
 			}
 
-			duplicates[sig1] = 1;
 			i++;
 		}
 
 		if(i==nnew) break;
 
-		if(GB->duplicates || duplicates.find(sig2) == duplicates.end()){
+		if (proposals.accept(chrop2_gen, i, "reproduction")) {
 
 			/*
 			  if(!FA->useflexdee ||
@@ -2268,7 +2252,6 @@ int reproduce(FA_Global* FA,GB_Global* GB,VC_Global* VC, chromosome* chrom, cons
 				chrom[GB->num_chrom+i].status='n';
 			}
 
-			duplicates[sig2] = 1;
 			i++;
 		}
 	}
@@ -3947,7 +3930,10 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
                           cfstr (*target)(FA_Global*,VC_Global*,atom*,resid*,gridpoint*,int,double*),
                           char file[], long int at, int popoffset, int print,
                           std::function<int32_t()> & dice,
-                          std::unordered_map<size_t, int> & duplicates){
+                          std::unordered_map<size_t, int> & duplicates,
+                          flexaids::GaPhenotypeHistory* exact){
+
+	flexaids::GaUniqueProposals proposals(duplicates, exact, gene_lim, *GB);
 
 	int i,j;
 
@@ -3977,7 +3963,6 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 		//printf("num_chrom=%d num_genes=%d\n",GB->num_chrom,GB->num_genes);
 
 		int gener=0;
-		size_t sig = 0;
 
 		// ── Coarse-init pocket scan (autonomous / blinded mode) ───────────
 		// Run once per populate_chromosomes() call (coarse_seeds_count==0 guard
@@ -4006,8 +3991,7 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 				// Preserve the exact genes that were scored by coarse_init. Ring
 				// randomisation here changed a screened pose after its score was
 				// accepted, breaking the seed-to-gen-0 correspondence.
-				const size_t csig = hash_genes(chrom[ci].genes, GB->num_genes);
-				duplicates[csig] = 1;
+				proposals.accept(chrom[ci].genes, ci, "coarse initialization", true);
 			}
 			printf("[COARSE-INIT] Injected %d pre-screened seeds into gen-0\n",
 			       coarse_offset);
@@ -4099,8 +4083,7 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 					                                       static_cast<double>(grid_idx));
 					}
 
-				sig = hash_genes(chrom[i].genes,GB->num_genes);
-				if(reflig_seeded || GB->duplicates || duplicates.find(sig) == duplicates.end()){
+				if (proposals.accept(chrom[i].genes, i, "initialization", reflig_seeded)) {
 					break;
 				}
 			}
@@ -4110,7 +4093,6 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 
 			gener++;
 			i++;
-			duplicates[sig] = 1;
 		}
 
 		printf("generated %d randomized individuals\n", gener);
@@ -4137,6 +4119,7 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 
 			j++;
 			if(j==GB->num_genes){
+				if (exact) proposals.accept(chrom[i].genes, i, "population file", true);
 				i++;
 				j=0;
 			}
@@ -4152,7 +4135,7 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 		// complete remaining population when necessary
 		return populate_chromosomes(FA,GB,VC,chrom,gene_lim,atoms,residue,
 					    cleftgrid,GB->pop_init_method,target,
-					    GB->pop_init_file,at,i,print,dice,duplicates);
+					    GB->pop_init_file,at,i,print,dice,duplicates,exact);
 	}
 
 	//------------------------------------------------------------------------------
