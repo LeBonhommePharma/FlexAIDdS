@@ -11,11 +11,29 @@
 
 namespace target {
 
+namespace {
+void validate_log_z(double log_z)
+{
+    if (!std::isfinite(log_z))
+        throw std::invalid_argument("Grand partition requires finite ensemble log_Z");
+}
+
+double log_activity(double concentration_M)
+{
+    if (!std::isfinite(concentration_M) || concentration_M <= 0.0)
+        throw std::domain_error("concentration_M must be finite and positive");
+    if (concentration_M > 1e3)
+        throw std::invalid_argument(
+            "Concentration > 1000 M — did you pass µM or nM without conversion to M?");
+    return std::log(concentration_M / c_standard);
+}
+}  // namespace
+
 GrandPartitionFunction::GrandPartitionFunction(double temperature_K)
     : T_(temperature_K)
     , beta_(1.0 / (statmech::kB_kcal * temperature_K))
 {
-    if (temperature_K <= 0.0)
+    if (!std::isfinite(temperature_K) || temperature_K <= 0.0)
         throw std::invalid_argument("Temperature must be positive");
 }
 
@@ -24,14 +42,8 @@ GrandPartitionFunction::GrandPartitionFunction(double temperature_K)
 void GrandPartitionFunction::add_ligand(const std::string& name, double log_Z,
                                          double concentration_M)
 {
-    // concentration_M: molar concentration [M]. Standard reference state = 1.0 M.
-    if (concentration_M <= 0.0)
-        throw std::domain_error("concentration_M must be > 0 (got "
-                                + std::to_string(concentration_M) + " M)");
-    if (concentration_M > 1e3)
-        throw std::invalid_argument(
-            "Concentration > 1000 M — did you pass µM or nM without conversion to M?");
-    double log_c = std::log(concentration_M / c_standard);  // ln(c_i / c°)
+    validate_log_z(log_Z);
+    const double log_c = log_activity(concentration_M);
     double log_zZ = log_c + log_Z;
 
     std::scoped_lock lock(mtx_);
@@ -47,6 +59,8 @@ void GrandPartitionFunction::add_ligand(const std::string& name,
 {
     if (engine.size() == 0)
         throw std::invalid_argument("Cannot add ligand with empty ensemble");
+    if (engine.temperature() != T_)
+        throw std::invalid_argument("Ligand and grand partition temperatures must match");
     auto thermo = engine.compute();
     add_ligand(name, thermo.log_Z, concentration_M);
 }
@@ -54,14 +68,8 @@ void GrandPartitionFunction::add_ligand(const std::string& name,
 void GrandPartitionFunction::add_or_overwrite(const std::string& name, double log_Z,
                                                double concentration_M)
 {
-    // concentration_M: molar concentration [M]. Standard reference state = 1.0 M.
-    if (concentration_M <= 0.0)
-        throw std::domain_error("concentration_M must be > 0 (got "
-                                + std::to_string(concentration_M) + " M)");
-    if (concentration_M > 1e3)
-        throw std::invalid_argument(
-            "Concentration > 1000 M — did you pass µM or nM without conversion to M?");
-    double log_c = std::log(concentration_M / c_standard);  // ln(c_i / c°)
+    validate_log_z(log_Z);
+    const double log_c = log_activity(concentration_M);
     double log_zZ = log_c + log_Z;
 
     std::scoped_lock lock(mtx_);
@@ -78,6 +86,7 @@ void GrandPartitionFunction::add_or_overwrite(const std::string& name, double lo
 
 void GrandPartitionFunction::overwrite_ligand(const std::string& name, double new_log_Z)
 {
+    validate_log_z(new_log_Z);
     std::scoped_lock lock(mtx_);
     auto it = ligands_.find(name);
     if (it == ligands_.end())
@@ -89,6 +98,7 @@ void GrandPartitionFunction::overwrite_ligand(const std::string& name, double ne
 
 void GrandPartitionFunction::merge_ligand(const std::string& name, double new_log_Z)
 {
+    validate_log_z(new_log_Z);
     std::scoped_lock lock(mtx_);
     auto it = ligands_.find(name);
     if (it == ligands_.end())

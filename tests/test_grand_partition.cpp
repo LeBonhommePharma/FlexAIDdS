@@ -40,6 +40,25 @@ TEST(GrandPartition, InvalidTemperature) {
     EXPECT_THROW(GrandPartitionFunction(-100.0), std::invalid_argument);
 }
 
+TEST(GrandPartition, InvalidInputsNeverPoisonCachedPartition) {
+    GrandPartitionFunction gpf(300.);
+    gpf.add_ligand("A", 0.);
+    const double original = gpf.log_Xi();
+    statmech::StatMechEngine hot(600.);
+    hot.add_sample(-10.);
+    EXPECT_THROW(gpf.add_ligand("hot", hot), std::invalid_argument);
+    for (double invalid : {std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity()}) {
+        EXPECT_THROW((void)GrandPartitionFunction(invalid), std::invalid_argument);
+        EXPECT_THROW(gpf.add_ligand("B", invalid), std::invalid_argument);
+        EXPECT_THROW(gpf.add_or_overwrite("A", 0., invalid), std::domain_error);
+        EXPECT_THROW(gpf.overwrite_ligand("A", invalid), std::invalid_argument);
+        EXPECT_THROW(gpf.merge_ligand("A", invalid), std::invalid_argument);
+    }
+    EXPECT_EQ(gpf.num_ligands(), 1);
+    EXPECT_DOUBLE_EQ(gpf.log_Xi(), original);
+}
+
 // ════════════════════════════════════════════════════════════════════════
 // Single ligand
 // ════════════════════════════════════════════════════════════════════════
