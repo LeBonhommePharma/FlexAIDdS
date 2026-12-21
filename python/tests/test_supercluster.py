@@ -1,6 +1,8 @@
 """Tests for flexaidds.supercluster — super-cluster extraction module."""
 
 import math
+from itertools import permutations
+from types import SimpleNamespace
 
 import pytest
 
@@ -73,6 +75,53 @@ class TestSuperCluster:
         indices = sc.extract()
         # Should return at least min_pts if possible
         assert len(indices) >= 3
+
+    @pytest.mark.parametrize("energies,min_pts", [
+        ((-10, -5, 0, 5, 10), 3),
+        ((0, 1, 2, 4, 8, 16), 4),
+        ((-10, -10, -10, -10, 0, 10), 4),
+    ])
+    def test_permutations_keep_the_same_energy_multiset(self, energies, min_pts):
+        memberships = set()
+        for values in set(permutations(energies)):
+            cluster = SuperCluster(values, min_pts=min_pts)
+            indices = cluster.extract()
+            assert indices == sorted(set(indices))
+            assert len(indices) >= min_pts
+            assert cluster.filter_energies() == [values[i] for i in indices]
+            memberships.add(tuple(sorted(cluster.filter_energies())))
+        assert len(memberships) == 1
+
+    @pytest.mark.parametrize("selection,expected", [
+        ([2], [0, 1, 2, 3, 4]),  # Undersized native component.
+        ([4, 1, 0], [1, 2, 3]),  # Map back into the caller's ordering.
+    ])
+    def test_native_indices_round_trip(self, monkeypatch, selection, expected):
+        import flexaidds.supercluster as module
+
+        def native(points, min_pts):
+            assert points == [[-4], [-4], [1], [2], [10]]
+            assert min_pts == 3
+            return SimpleNamespace(extract_super_cluster=lambda mode: selection)
+
+        backend = SimpleNamespace(Point=lambda value: value, FastOPTICSLight=native,
+                                  ClusterMode=SimpleNamespace(SUPER_CLUSTER_ONLY=1))
+        monkeypatch.setattr(module, "_core", backend)
+        monkeypatch.setattr(module, "_HAS_CORE", True)
+        energies = [2, -4, 10, -4, 1]
+        cluster = SuperCluster(energies, min_pts=3)
+        assert cluster.extract() == expected
+        assert cluster.filter_energies() == [energies[i] for i in expected]
+
+    @pytest.mark.parametrize("value", [float("nan"), float("-inf"), float("inf")])
+    def test_nonfinite_energy_rejected(self, value):
+        with pytest.raises(ValueError, match="finite energies"):
+            SuperCluster([0, value])
+
+    @pytest.mark.parametrize("min_pts", [0, -1, False])
+    def test_minimum_must_be_positive(self, min_pts):
+        with pytest.raises(ValueError, match="min_pts"):
+            SuperCluster([0, 1], min_pts=min_pts)
 
     def test_caching(self):
         sc = SuperCluster([-10.0, -9.0, -8.0])
