@@ -14,10 +14,23 @@
 #include "SharedPosePool.h"
 #include "TargetServer.h"
 #include "RegionScoringWorkspace.h"
+#include <algorithm>
 #include <vector>
 #include <functional>
 #include <string>
 #include <memory>
+
+// Compute gene[0] (translation grid-index) limits for an octree subgrid of size
+// sub_num_grd (index 0 is reference point; valid points are [1, sub_num_grd-1]).
+// Step size del_par is 1.0 (matching FA->del_par[0]) so set_gene_lim() preserves
+// full subgrid resolution instead of collapsing to 2 discrete bins.
+inline void compute_subgrid_translation_limits(
+    int sub_num_grd, double& min_par, double& max_par, double& del_par)
+{
+    min_par = 1.0;
+    max_par = static_cast<double>(std::max(1, sub_num_grd - 1));
+    del_par = 1.0;
+}
 
 struct ParallelDockConfig {
     int target_regions       = 128;   // number of spatial regions

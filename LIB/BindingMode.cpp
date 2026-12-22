@@ -1467,130 +1467,178 @@ double BindingMode::receptor_conformational_entropy() const
 }
 
 
+/// Helper: in-place heavy-atom RMSD over the first coord_len elements
+/// (multiple of 3) of flat [x0,y0,z0,...] pose coordinate vectors.
+static double ccbm_inplace_rmsd(const std::vector<float>& a,
+                                const std::vector<float>& b,
+                                std::size_t coord_len) {
+	double sum_sq = 0.0;
+	for (std::size_t k = 0; k < coord_len; ++k) {
+		const double d = static_cast<double>(a[k]) - static_cast<double>(b[k]);
+		sum_sq += d * d;
+	}
+	const double n_atoms = static_cast<double>(coord_len / 3);
+	return std::sqrt(sum_sq / n_atoms);
+}
+
+/// Shared helper for CCBM mutual information and entropy decomposition.
+///
+/// Determines ligand state clusters across poses in three ordered modes:
+///  1. Geometry mode: if all poses have equal-length vPose matching either pure
+///     3D coordinates (L = 3*N, N >= 1) or multi-model FastOPTICS descriptors
+///     (L = 3*N + 1, N >= 1, trailing element is scaled model_index), and every
+///     element of the coordinate-only slice [0, 3*N) is finite, run
+///     deterministic greedy leader clustering by in-place heavy-atom RMSD
+///     (cutoff = 1.0 A) on [0, 3*N), independent of model_index.
+///  2. Shared-chromosome mode: else if any chrom_index appears across >= 2
+///     distinct model_index values, use chrom_index as ligand state ID.
+///  3. Fail-closed mode: else (empty/inconsistent/non-finite vPose and all-unique
+///     chrom_index values — no ligand-state correspondence across conformers),
+///     return I_mutual = 0.0, microstate S_total, conformer marginal S_receptor,
+///     and S_ligand = max(0.0, S_total - S_receptor).
+static BindingMode::EntropyDecomposition compute_ccbm_entropy_components(
+	const std::vector<Pose>& poses, double temperature)
+{
+	BindingMode::EntropyDecomposition ed{};
+	if (poses.empty() || temperature <= 0.0) return ed;
+
+	const double beta = 1.0 / (statmech::kB_kcal * temperature);
+	const std::size_t n_poses = poses.size();
+
+	// 1. Compute Boltzmann probabilities p_i over poses using total_energy()
+	std::vector<double> log_w(n_poses);
+	for (std::size_t i = 0; i < n_poses; ++i)
+		log_w[i] = -beta * poses[i].total_energy();
+
+	const double log_Z = ccbm_log_sum_exp(log_w);
+	std::vector<double> p_i(n_poses);
+	for (std::size_t i = 0; i < n_poses; ++i)
+		p_i[i] = std::exp(log_w[i] - log_Z);
+
+	auto shannon_entropy = [](const auto& dist) -> double {
+		double H = 0.0;
+		for (const auto& [_, p] : dist) {
+			if (p > 0.0)
+				H -= p * std::log(p);
+		}
+		return statmech::kB_kcal * H;
+	};
+
+	// 2. Determine ligand cluster ID lig_id[i]
+	// Accept pure coordinates (3*N) and multi-model FastOPTICS joint-space
+	// descriptors (3*N + 1) where the trailing scalar encodes model_index.
+	const std::size_t ref_len = poses[0].vPose.size();
+	std::size_t coord_len = 0;
+	if (ref_len >= 3 && ref_len % 3 == 0) {
+		coord_len = ref_len;
+	} else if (ref_len >= 4 && ref_len % 3 == 1) {
+		coord_len = ref_len - 1;
+	}
+	bool use_geometry_clustering = (coord_len >= 3);
+	if (use_geometry_clustering) {
+		for (std::size_t i = 0; i < n_poses; ++i) {
+			if (poses[i].vPose.size() != ref_len) {
+				use_geometry_clustering = false;
+				break;
+			}
+			for (std::size_t k = 0; k < coord_len; ++k) {
+				if (!std::isfinite(poses[i].vPose[k])) {
+					use_geometry_clustering = false;
+					break;
+				}
+			}
+			if (!use_geometry_clustering) break;
+		}
+	}
+
+	std::vector<int> lig_id;
+	bool clustered = false;
+
+	if (use_geometry_clustering) {
+		constexpr double rmsd_cutoff = static_cast<double>(1.0f);
+		lig_id.resize(n_poses);
+		std::vector<std::size_t> leaders;
+		for (std::size_t i = 0; i < n_poses; ++i) {
+			int assigned = -1;
+			for (std::size_t c = 0; c < leaders.size(); ++c) {
+				if (ccbm_inplace_rmsd(poses[i].vPose, poses[leaders[c]].vPose, coord_len) <= rmsd_cutoff) {
+					assigned = static_cast<int>(c);
+					break;
+				}
+			}
+			if (assigned < 0) {
+				assigned = static_cast<int>(leaders.size());
+				leaders.push_back(i);
+			}
+			lig_id[i] = assigned;
+		}
+		clustered = true;
+	} else {
+		bool has_shared_chrom_across_models = false;
+		std::map<int, int> first_model_for_chrom;
+		for (const auto& p : poses) {
+			auto [it, inserted] = first_model_for_chrom.emplace(p.chrom_index, p.model_index);
+			if (!inserted && it->second != p.model_index) {
+				has_shared_chrom_across_models = true;
+				break;
+			}
+		}
+		if (has_shared_chrom_across_models) {
+			lig_id.resize(n_poses);
+			for (std::size_t i = 0; i < n_poses; ++i)
+				lig_id[i] = poses[i].chrom_index;
+			clustered = true;
+		}
+	}
+
+	// 3. Compute joint and marginal Shannon entropies and mutual information
+	if (clustered) {
+		std::map<std::pair<int, int>, double> p_joint_2d;
+		std::map<int, double> p_receptor;
+		std::map<int, double> p_ligand;
+		for (std::size_t i = 0; i < n_poses; ++i) {
+			const int r = poses[i].model_index;
+			const int l = lig_id[i];
+			p_joint_2d[{r, l}] += p_i[i];
+			p_receptor[r] += p_i[i];
+			p_ligand[l] += p_i[i];
+		}
+
+		ed.S_total    = shannon_entropy(p_joint_2d);
+		ed.S_receptor = shannon_entropy(p_receptor);
+		ed.S_ligand   = shannon_entropy(p_ligand);
+		ed.I_mutual   = std::max(0.0, ed.S_ligand + ed.S_receptor - ed.S_total);
+	} else {
+		// Fail closed: no ligand-state correspondence across conformers
+		double H_total = 0.0;
+		std::map<int, double> p_receptor;
+		for (std::size_t i = 0; i < n_poses; ++i) {
+			if (p_i[i] > 0.0)
+				H_total -= p_i[i] * std::log(p_i[i]);
+			p_receptor[poses[i].model_index] += p_i[i];
+		}
+		ed.S_total    = statmech::kB_kcal * H_total;
+		ed.S_receptor = shannon_entropy(p_receptor);
+		ed.S_ligand   = std::max(0.0, ed.S_total - ed.S_receptor);
+		ed.I_mutual   = 0.0;
+	}
+
+	return ed;
+}
+
+
 double BindingMode::ligand_receptor_mutual_information() const
 {
-	if (Poses.empty()) return 0.0;
-
-	const double beta = 1.0 / (statmech::kB_kcal * static_cast<double>(Population->Temperature));
-	[[maybe_unused]] const int n_models = ccbm_max_model_index(Poses) + 1;	const int n_poses = static_cast<int>(Poses.size());
-
-	// Compute joint Boltzmann weights: w_{r,i} = exp(-β E_total(r,i))
-	std::vector<double> log_w(n_poses);
-	for (int i = 0; i < n_poses; ++i)
-		log_w[i] = -beta * Poses[i].total_energy();
-
-	double log_Z = ccbm_log_sum_exp(log_w);
-
-	// Joint probabilities: p(r,i) = exp(log_w_i - log_Z)
-	std::vector<double> p_joint(n_poses);
-	for (int i = 0; i < n_poses; ++i)
-		p_joint[i] = std::exp(log_w[i] - log_Z);
-
-	// Joint entropy: S_joint = -kB Σ_{r,i} p(r,i) ln p(r,i)
-	double S_joint = 0.0;
-	for (int i = 0; i < n_poses; ++i) {
-		if (p_joint[i] > 0.0)
-			S_joint -= p_joint[i] * std::log(p_joint[i]);
-	}
-	S_joint *= statmech::kB_kcal;
-
-	// Marginal receptor entropy (already computed)
-	double S_receptor = receptor_conformational_entropy();
-
-	// Marginal ligand entropy: S_ligand = -kB Σ_i p(i) ln p(i)
-	// where p(i) = Σ_r p(r,i_in_cluster) — for individual poses, each is unique
-	// so p_ligand(i) = p_joint(i) summed over models that share the same pose index.
-	// In practice, each (r,i) pair is a unique microstate, so ligand marginals
-	// are: p_L(i) = sum over all models r of p(r, pose_i)
-	// For CCBM, each pose IS a unique (r,i) tuple. The "ligand identity" is
-	// the vPose coordinates. To compute marginal ligand entropy properly we
-	// need to group poses by their ligand coordinates. However since each
-	// GA chromosome produces a unique pose, the simplest correct approach is:
-	//
-	// For the mutual information decomposition, we use:
-	//   I(L;R) = S_L + S_R - S_joint
-	//
-	// where S_L = -kB Σ_l p_L(l) ln p_L(l), with p_L(l) = Σ_r p(r,l)
-	// Since poses are indexed per-conformer, the "ligand pose" marginal
-	// groups all (r,*) that have the same ligand coordinates. But in the
-	// GA each chromosome generates a unique ligand pose, so we identify
-	// poses by their chrom_index (ligand identity).
-
-	// Build marginal ligand distribution by chrom_index
-	std::map<int, double> ligand_marginals;
-	for (int i = 0; i < n_poses; ++i) {
-		ligand_marginals[Poses[i].chrom_index] += p_joint[i];
-	}
-
-	double S_ligand = 0.0;
-	for (const auto& [_, p_l] : ligand_marginals) {
-		if (p_l > 0.0)
-			S_ligand -= p_l * std::log(p_l);
-	}
-	S_ligand *= statmech::kB_kcal;
-
-	// I(L;R) = S_L + S_R - S_joint
-	double MI = S_ligand + S_receptor - S_joint;
-	// Mutual information should be non-negative; clamp numerical errors
-	if (MI < 0.0) MI = 0.0;
-
-	return MI;
+	if (!Population) return 0.0;
+	return compute_ccbm_entropy_components(Poses, static_cast<double>(Population->Temperature)).I_mutual;
 }
 
 
 BindingMode::EntropyDecomposition BindingMode::decompose_entropy() const
 {
-	EntropyDecomposition ed;
-	ed.S_vibrational = 0.0;
-
-	if (Poses.empty()) {
-		ed.S_total = 0.0;
-		ed.S_ligand = 0.0;
-		ed.S_receptor = 0.0;
-		ed.I_mutual = 0.0;
-		return ed;
-	}
-
-	const double beta = 1.0 / (statmech::kB_kcal * static_cast<double>(Population->Temperature));
-	const int n_poses = static_cast<int>(Poses.size());
-
-	// Joint Boltzmann distribution
-	std::vector<double> log_w(n_poses);
-	for (int i = 0; i < n_poses; ++i)
-		log_w[i] = -beta * Poses[i].total_energy();
-
-	double log_Z = ccbm_log_sum_exp(log_w);
-
-	std::vector<double> p_joint(n_poses);
-	for (int i = 0; i < n_poses; ++i)
-		p_joint[i] = std::exp(log_w[i] - log_Z);
-
-	// S_total (joint entropy) = -kB Σ p ln p
-	double H_joint = 0.0;
-	for (int i = 0; i < n_poses; ++i) {
-		if (p_joint[i] > 0.0)
-			H_joint -= p_joint[i] * std::log(p_joint[i]);
-	}
-	ed.S_total = statmech::kB_kcal * H_joint;
-
-	// S_receptor
-	ed.S_receptor = receptor_conformational_entropy();
-
-	// S_ligand marginal
-	std::map<int, double> ligand_marginals;
-	for (int i = 0; i < n_poses; ++i)
-		ligand_marginals[Poses[i].chrom_index] += p_joint[i];
-
-	double H_ligand = 0.0;
-	for (const auto& [_, p_l] : ligand_marginals) {
-		if (p_l > 0.0)
-			H_ligand -= p_l * std::log(p_l);
-	}
-	ed.S_ligand = statmech::kB_kcal * H_ligand;
-
-	// I(L;R) = S_L + S_R - S_joint
-	ed.I_mutual = ed.S_ligand + ed.S_receptor - ed.S_total;
-	if (ed.I_mutual < 0.0) ed.I_mutual = 0.0;
+	EntropyDecomposition ed = Population
+		? compute_ccbm_entropy_components(Poses, static_cast<double>(Population->Temperature))
+		: EntropyDecomposition{};
 
 	// Vibrational correction from ENCoM modes (if available)
 	ed.S_vibrational = 0.0;
