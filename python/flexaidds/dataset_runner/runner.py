@@ -679,6 +679,7 @@ _LOWER_IS_BETTER = frozenset({
     "mean_rmsd",
     "median_rmsd",
     "scoring_power_rmse",
+    "scoring_power_mae",
 })
 
 _HIGHER_IS_BETTER = frozenset({

@@ -43,6 +43,12 @@ def test_mean_rmsd_better_than_baseline_is_not_flagged():
     assert dr.check_regressions()["mean_rmsd"] is False
 
 
+def test_scoring_power_mae_flags_only_increases():
+    for measured, regressed in [(1.20, True), (0.80, False)]:
+        dr = _result({"scoring_power_mae": measured}, {"scoring_power_mae": 1.0})
+        assert dr.check_regressions()["scoring_power_mae"] is regressed
+
+
 def test_median_rmsd_flags_on_increase():
     """Only produced distance metrics are asserted here.
 

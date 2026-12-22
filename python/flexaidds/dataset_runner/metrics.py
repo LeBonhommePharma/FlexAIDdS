@@ -6,7 +6,7 @@ imports so they can be used in isolation or in CI runners.
 
 Metric catalogue
 ----------------
-* entropy_rescue_rate   — Shannon Energy Collapse: primary ΔS discriminator
+* entropy_rescue_rate   — closest-pose promotion among initial rank misses
 * enrichment_factor     — EF at any percentile
 * log_auc               — Logarithmic AUC for early enrichment
 * scoring_power         — Pearson r + RMSE vs experimental affinities
@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import groupby
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -41,8 +42,8 @@ class PoseScore:
         ligand_id:          Unique ligand/compound identifier (e.g. CID, SMILES key).
         pose_rank:          1-indexed rank in the docking output list.
         rmsd:               RMSD (Å) to the reference crystal structure; -1 if unknown.
-        enthalpy_score:     Contact-function score *without* entropy correction (kcal/mol).
-                            Lower = better binding.
+        enthalpy_score:     Contact-function scoring proxy without entropy correction.
+                            Lower values rank first.
         entropy_correction: TΔS contribution (kcal/mol, positive = entropy-favoured).
         total_score:        Declared reranking proxy; never a binding free energy.
         is_active:          Whether the compound is a known binder / true positive.
@@ -165,6 +166,18 @@ def entropy_rescue_rate(
 # ---------------------------------------------------------------------------
 
 
+def _score_blocks(scores: Sequence[float], labels: Sequence[bool]):
+    """Yield score-tie group sizes and actives in favorable-first order."""
+    if len(scores) != len(labels):
+        raise ValueError("Scores and labels must have the same length")
+    if any(not math.isfinite(value) for value in scores):
+        raise ValueError("Screening scores must be finite")
+    pairs = sorted(zip(scores, labels), key=lambda pair: pair[0])
+    for _, block in groupby(pairs, key=lambda pair: pair[0]):
+        group = [label for _, label in block]
+        yield len(group), sum(bool(label) for label in group)
+
+
 def enrichment_factor(
     scores: Sequence[float],
     labels: Sequence[bool],
@@ -182,17 +195,12 @@ def enrichment_factor(
     Returns:
         EF value (e.g. 10 means 10× enrichment over random).
     """
-    n = len(scores)
-    if n == 0:
-        return 0.0
-    pairs = sorted(zip(scores, labels), key=lambda x: x[0])
-    n_top = max(1, int(math.ceil(n * fraction)))
-    hits_total = sum(1 for lbl in labels if lbl)
-    if hits_total == 0:
-        return 0.0
-    hits_top = sum(1 for _, lbl in pairs[:n_top] if lbl)
-    random_rate = hits_total / n
-    return (hits_top / n_top) / random_rate
+    if not 0 < fraction <= 1:
+        raise ValueError("The enrichment fraction must be in (0, 1]")
+    n_top = max(1, math.ceil(len(scores) * fraction))
+    hit_rate = hit_rate_top_n(scores, labels, n_top)
+    hits_total = sum(bool(label) for label in labels)
+    return hit_rate * len(scores) / hits_total if hits_total else 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +220,7 @@ def log_auc(
     ``min_fraction`` to ``max_fraction``.  This emphasises performance at very
     low false-positive rates where prospective screening operates.
 
-    The random baseline under this metric is 1/ln(max/min) ≈ 0.145 for the
+    The random baseline is (max-min)/ln(max/min) ≈ 0.145 for the
     default [0.001, 1.0] range.
 
     Args:
@@ -224,44 +232,31 @@ def log_auc(
     Returns:
         logAUC value in [0, 1].
     """
-    n = len(scores)
-    if n == 0:
-        return 0.0
-    pairs = sorted(zip(scores, labels), key=lambda x: x[0])
-    n_actives = sum(1 for lbl in labels if lbl)
-    n_decoys = n - n_actives
-    if n_actives == 0 or n_decoys == 0:
+    if not 0 < min_fraction < max_fraction <= 1:
+        raise ValueError("Require 0 < min_fraction < max_fraction <= 1")
+    if len(scores) != len(labels):
+        raise ValueError("Scores and labels must have the same length")
+    positives = sum(bool(label) for label in labels)
+    negatives = len(labels) - positives
+    if not positives or not negatives:
         return 0.0
 
-    tpr_vals = []
-    fpr_vals = []
+    # A tie is one straight ROC segment. For TPR(x) = a + b*x, integrate
+    # a*log(right/left) + b*(right-left) over the clipped log-FPR range.
     tp = fp = 0
-    for _, lbl in pairs:
-        if lbl:
-            tp += 1
-        else:
-            fp += 1
-        tpr_vals.append(tp / n_actives)
-        fpr_vals.append(fp / n_decoys)
-
-    # Integrate via trapezoidal rule on log-FPR axis
-    log_min = math.log(min_fraction)
-    log_max = math.log(max_fraction)
-    integral = 0.0
-    prev_fpr = None
-    prev_tpr = None
-    for fpr, tpr in zip(fpr_vals, tpr_vals):
-        if fpr < min_fraction:
-            prev_fpr, prev_tpr = fpr, tpr
-            continue
-        if fpr > max_fraction:
+    area = 0.0
+    for size, hits in _score_blocks(scores, labels):
+        x, y = fp / negatives, tp / positives
+        tp += hits
+        fp += size - hits
+        next_x = fp / negatives
+        left, right = max(min_fraction, x), min(max_fraction, next_x)
+        if right > left:
+            slope = (tp / positives - y) / (next_x - x)
+            area += (y - slope * x) * math.log(right / left) + slope * (right - left)
+        if next_x >= max_fraction:
             break
-        if prev_fpr is not None and prev_fpr >= min_fraction:
-            d_log = math.log(fpr) - math.log(prev_fpr)
-            integral += d_log * (tpr + prev_tpr) / 2.0
-        prev_fpr, prev_tpr = fpr, tpr
-
-    return integral / (log_max - log_min)
+    return min(1.0, max(0.0, area / math.log(max_fraction / min_fraction)))
 
 
 # ---------------------------------------------------------------------------
@@ -284,18 +279,23 @@ def scoring_power(
     """
     pred = np.asarray(predicted, dtype=float)
     exp = np.asarray(experimental, dtype=float)
+    if pred.shape != exp.shape or pred.ndim != 1:
+        raise ValueError("Scoring power requires paired one-dimensional observations")
     if len(pred) < 2:
         return {"pearson_r": float("nan"), "spearman_r": float("nan"),
                 "rmse": float("nan"), "mae": float("nan")}
 
-    # Pearson r
-    corr_matrix = np.corrcoef(pred, exp)
-    pearson_r = float(corr_matrix[0, 1])
+    def average_ranks(values):
+        _, inverse, counts = np.unique(values, return_inverse=True, return_counts=True)
+        midpoints = np.cumsum(counts) - (counts - 1) / 2
+        return midpoints[inverse]
 
-    # Spearman r (rank-based)
-    pred_rank = np.argsort(np.argsort(pred)).astype(float)
-    exp_rank = np.argsort(np.argsort(exp)).astype(float)
-    spearman_r = float(np.corrcoef(pred_rank, exp_rank)[0, 1])
+    if (not np.isfinite(pred).all() or not np.isfinite(exp).all()
+            or np.ptp(pred) == 0 or np.ptp(exp) == 0):
+        pearson_r = spearman_r = float("nan")
+    else:
+        pearson_r = float(np.corrcoef(pred, exp)[0, 1])
+        spearman_r = float(np.corrcoef(average_ranks(pred), average_ranks(exp))[0, 1])
 
     # RMSE and MAE
     residuals = pred - exp
@@ -454,12 +454,19 @@ def hit_rate_top_n(
     Returns:
         Hit rate in [0, 1].
     """
-    pairs = sorted(zip(scores, labels), key=lambda x: x[0])
-    top = pairs[:n]
-    if not top:
+    # Average over exchangeable orders within a tie crossing the cutoff.
+    count = min(n, len(scores))
+    if count <= 0:
         return 0.0
-    hits = sum(1 for _, lbl in top if lbl)
-    return hits / len(top)
+    remaining = count
+    hits = 0.0
+    for size, block_hits in _score_blocks(scores, labels):
+        take = min(remaining, size)
+        hits += block_hits * take / size
+        remaining -= take
+        if remaining == 0:
+            break
+    return hits / count
 
 
 # ---------------------------------------------------------------------------
@@ -556,6 +563,7 @@ def compute_all_metrics(
         "log_auc",
         "scoring_power_pearson_r",
         "scoring_power_rmse",
+        "scoring_power_mae",
         "scoring_power_spearman_r",
         "hit_rate_top10",
     }
@@ -629,9 +637,19 @@ def compute_all_metrics(
                     else (best_rmsds[mid - 1] + best_rmsds[mid]) / 2.0
                 )
 
-    # Virtual-screening metrics require active/decoy labels and scores
-    all_scores = [p.total_score for p in poses]
-    all_labels = [p.is_active for p in poses]
+    # Rank a compound once per receptor/state. Repeating a pose or running
+    # the same canonical ensemble at several doses cannot increase its mass.
+    # Docking/sampling diagnostics above still see all emitted poses.
+    elected: dict[tuple[str, str, str], PoseScore] = {}
+    for pose in poses:
+        key = (pose.target_id, pose.ligand_id, pose.structural_state)
+        previous = elected.get(key)
+        if previous is None or (pose.total_score, pose.pose_rank) < (
+            previous.total_score, previous.pose_rank
+        ):
+            elected[key] = pose
+    all_scores = [p.total_score for p in elected.values()]
+    all_labels = [p.is_active for p in elected.values()]
 
     if any(lbl for lbl in all_labels):
         if "ef_1pct" in to_compute:
@@ -643,8 +661,9 @@ def compute_all_metrics(
         if "hit_rate_top10" in to_compute:
             results["hit_rate_top10"] = hit_rate_top_n(all_scores, all_labels, 10)
 
-    # Scoring power requires experimental affinities
-    exp_pairs = [(p.total_score, p.exp_affinity) for p in poses
+    # Error magnitudes are numeric diagnostics. A CF proxy is not calibrated
+    # in affinity units and cannot support a physical kcal/mol error claim.
+    exp_pairs = [(p.total_score, p.exp_affinity) for p in elected.values()
                  if p.exp_affinity is not None]
     if len(exp_pairs) >= 2:
         pred_vals = [x[0] for x in exp_pairs]
@@ -652,9 +671,39 @@ def compute_all_metrics(
         sp = scoring_power(pred_vals, exp_vals)
         if "scoring_power_pearson_r" in to_compute:
             results["scoring_power_pearson_r"] = sp["pearson_r"]
+        if "scoring_power_mae" in to_compute:
+            results["scoring_power_mae"] = sp["mae"]
         if "scoring_power_rmse" in to_compute:
             results["scoring_power_rmse"] = sp["rmse"]
         if "scoring_power_spearman_r" in to_compute:
             results["scoring_power_spearman_r"] = sp["spearman_r"]
+
+    if bootstrap:
+        # One draw contains every pose of the target. Give repeat draws
+        # separate IDs or the point estimator would merge them again.
+        if n_resamples <= 0:
+            raise ValueError("n_resamples must be positive")
+        by_target: dict[str, list[PoseScore]] = {}
+        for pose in poses:
+            by_target.setdefault(pose.target_id, []).append(pose)
+        size = len(by_target) if n_targets is None else n_targets
+        if size < len(by_target):
+            raise ValueError("The declared roster is smaller than the observed target set")
+        roster = list(by_target.values()) + [[] for _ in range(size - len(by_target))]
+        draws = {name: [] for name in results if name in to_compute}
+        rng = random.Random(42)
+        if roster and draws:
+            for _ in range(n_resamples):
+                sample = [replace(pose, target_id=str(i))
+                          for i in range(size) for pose in rng.choice(roster)]
+                estimate = compute_all_metrics(sample, requested=list(draws), n_targets=size)
+                for name, values in draws.items():
+                    value = estimate.get(name, math.nan)
+                    if math.isfinite(value):
+                        values.append(value)
+        for name, values in draws.items():
+            lo, hi = np.percentile(values, [2.5, 97.5]) if values else (math.nan, math.nan)
+            results[name + "_ci_lo"] = float(lo)
+            results[name + "_ci_hi"] = float(hi)
 
     return results
