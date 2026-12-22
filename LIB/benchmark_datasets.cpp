@@ -833,6 +833,7 @@ static dataset::BenchmarkReport run_single_benchmark(const std::string& name,
             auto report = runner.run(entries, config);
             print_publication_table(report);
             runner.write_report(report, config.output_dir);
+            return report;
         }
         return {};
     }
@@ -844,6 +845,7 @@ static dataset::BenchmarkReport run_single_benchmark(const std::string& name,
             auto report = runner.run(entries, config);
             print_publication_table(report);
             runner.write_report(report, config.output_dir);
+            return report;
         }
         return {};
     }
