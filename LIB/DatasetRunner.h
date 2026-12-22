@@ -210,6 +210,11 @@ struct DockingResult {
     bool  has_IEE{false};             // false when |predicted_dG| < 1e-6 or not yet computed
     float shannon_entropy{0.0f};      // conformational Shannon entropy -Σ p_i ln p_i (nats)
     float search_entropy_proxy{0.0f}; // legacy H_final collapse proxy from GA energy histogram (nats)
+    bool  has_search_entropy_proxy{false};
+    std::string thermo_stage{"unavailable"};
+    double thermo_temperature_K{0.0};
+    int thermo_sample_count{0};
+    int thermo_restart{-1};
     int   num_poses{0};               // number of binding modes found
     // Runtime completion is independent of RMSD/PB success. -1 includes not
     // started or a timeout; the retained child log distinguishes those causes.
@@ -254,7 +259,7 @@ struct DockingResult {
     // Validator / provenance (must cite same pose hash)
     std::string elected_pose_path;    // absolute or workdir-relative path to elected_pose.pdb
     std::string elected_pose_source;  // original restart path e.g. r1/1G9V_2.pdb
-    int         elected_restart{-1};  // -1 = r0 / root
+    int         elected_restart{-1};  // -1 unavailable, 0 = root
     int         elected_cluster{-1};  // pose index 0–19
     float       elected_cf{std::numeric_limits<float>::quiet_NaN()};
     bool        score_pose_consistent{false}; // emitted coordinates reproduce elected CF
@@ -402,8 +407,9 @@ struct DockingResult {
     float thermo_CF_r2s{0.0f};
     std::string thermo_binding_regime{};
     bool  has_thermo2{false};
-// P1: real ensemble log_Z from BindingPopulation.get_log_Z() (preferred over -dG/kT)
+    // Only BindingPopulation registration is authoritative here. Zero is valid.
     double ensemble_log_Z{0.0};
+    bool has_ensemble_log_Z{false};
     // Mid-run H_shannon snapshots at fixed generations (causality test).
     // Populated when FLEXAIDDS_THERMO=1. NaN when that generation was not
     // reached (early exit) or when thermo is disabled.

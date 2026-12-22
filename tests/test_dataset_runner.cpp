@@ -69,35 +69,24 @@ TEST(DatasetThermoLog, RetainsLegacyLabelCompatibility) {
     EXPECT_FLOAT_EQ(parsed.configurational_entropy, 0.0042f);
 }
 
-TEST(DatasetThermoLog, IgnoresTopLevelPostGaBlockExactlyAsBeforeRelabel) {
-    // Two producers write an ensemble summary to the same stdout stream. Before
-    // the schema-v2 relabel, DatasetRunner's inline parser matched only
-    // gaboom's spellings: top.cpp's "Free energy F" and "Entropy S" did not
-    // contain "Helmholtz free energy" or "Entropy (conf)". Matching the shared
-    // "F-like proxy" / "S-like" stems would newly admit top.cpp's block and
-    // move result.csv numbers, so those two fields must stay gaboom-only.
+TEST(DatasetThermoLog, LegacyMeanCannotLeakFromAnotherEnsemble) {
     DatasetThermoLog parsed;
-    parsed.consume("  F-like proxy   =   -99.0000 [legacy transform]");   // top.cpp
-    parsed.consume("  S-like value  =     0.999999 [proxy scale/K]");     // top.cpp
+    parsed.consume("F-like proxy F~ = -10");
+    parsed.consume("Mean CF proxy <CF> = -10");
+    parsed.consume("S-like diagnostic = 0");
+    parsed.consume("F-like proxy = -12");
+    parsed.consume("Mean CF = -12");
+    parsed.consume("S-like value = 0");
 
-    EXPECT_FALSE(parsed.have_free_energy);
-    EXPECT_FALSE(parsed.have_configurational_entropy);
+    EXPECT_TRUE(parsed.have_mean_energy);
+    EXPECT_DOUBLE_EQ(parsed.free_energy, -10.0);
+    EXPECT_DOUBLE_EQ(parsed.mean_energy, -10.0);
+    EXPECT_DOUBLE_EQ(parsed.configurational_entropy, 0.0);
+    EXPECT_DOUBLE_EQ(parsed.mean_energy - parsed.free_energy, 0.0);
 
-    // gaboom's block, which carries the distinctive F~ marker, still parses.
-    parsed.consume("  F-like proxy          F~  =   -12.3456 [legacy transform]");
-    parsed.consume("  S-like diagnostic         =     0.009543 [proxy scale/K]");
-
-    EXPECT_TRUE(parsed.have_free_energy);
-    EXPECT_TRUE(parsed.have_configurational_entropy);
-    EXPECT_FLOAT_EQ(parsed.free_energy, -12.3456f);
-    EXPECT_FLOAT_EQ(parsed.configurational_entropy, 0.009543f);
-
-    // Mean energy is intentionally NOT narrowed: both producers matched the
-    // "Mean energy" substring at HEAD, so both must keep matching.
     DatasetThermoLog means;
-    means.consume("  Mean CF       =    -3.2500 [CF units]");             // top.cpp
-    EXPECT_TRUE(means.have_mean_energy);
-    EXPECT_FLOAT_EQ(means.mean_energy, -3.25f);
+    means.consume("Mean CF = -3.25");
+    EXPECT_FALSE(means.have_mean_energy);
 }
 
 TEST(DatasetThermoLog, MalformedLineCannotRevokeAnEarlierGoodParse) {
@@ -130,6 +119,115 @@ TEST(DatasetThermoLog, MalformedValuesFailClosed) {
     EXPECT_FALSE(parsed.have_free_energy);
     EXPECT_FALSE(parsed.have_mean_energy);
     EXPECT_FALSE(parsed.have_configurational_entropy);
+}
+
+TEST(DatasetThermoLog, FullRecordKeepsItsOwnStageAndPopulation) {
+    DatasetThermoLog parsed;
+    parsed.consume("F-like proxy F~ = -10");
+    parsed.consume("Mean CF proxy <CF> = -10");
+    parsed.consume("S-like diagnostic = 0");
+    parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc");
+    parsed.consume("[ENSEMBLE] stage=post_rescore temperature_K=300 n=2 F=-0.413227870827542 "
+                   "mean=0 S=0.001377426236091807 log_Z=0.6931471805599453 claim_validity=proxy_only");
+    parsed.consume("Mean CF = -12");
+    parsed.consume("H_final = 2.0");
+    parsed.consume("[THERMO_SNAP gen=500] TdS_shannon=0.9");
+    parsed.consume("[GRAND] log_Z=0 ligand=ga-ligand n_modes=1 conc=1 temperature_K=300");
+    parsed.consume("[GRAND] ga-ligand: log_Z=0 p_bind=0.5 dG=0 claim_validity=proxy_only");
+
+    DockingResult result;
+    result.matrix_md5 = "9dc93717dfed0698006d88dd6a9627bc";
+    apply_restart_thermo(result, parsed, 2, 300, 1);
+    ASSERT_TRUE(result.has_free_energy);
+    EXPECT_FALSE(result.cf_fallback);
+    EXPECT_EQ(result.thermo_stage, "post_rescore");
+    EXPECT_EQ(result.thermo_restart, 2);
+    EXPECT_EQ(result.thermo_sample_count, 2);
+    EXPECT_EQ(result.thermo_temperature_K, 300.0);
+    EXPECT_NEAR(result.predicted_dG, -0.41322787, 1e-7);
+    EXPECT_FLOAT_EQ(result.predicted_dH, 0.0f);
+    EXPECT_NEAR(result.predicted_TdS, 0.41322787, 1e-7);
+    EXPECT_NEAR(result.shannon_entropy, std::log(2.), 1e-6);
+    EXPECT_TRUE(result.has_search_entropy_proxy);
+    EXPECT_FLOAT_EQ(result.search_entropy_proxy, 2.0f);
+    EXPECT_FLOAT_EQ(result.thermo_TdS_shannon_gen500, 0.9f);
+    EXPECT_TRUE(result.has_ensemble_log_Z);
+    EXPECT_DOUBLE_EQ(result.ensemble_log_Z, 0.0);
+    EXPECT_FALSE(parsed.registered_at(300, 1e-6));
+    EXPECT_FALSE(parsed.registered_at(298, 1));
+    EXPECT_FALSE(parsed.protocol_matches(298, result.matrix_md5));
+    EXPECT_FALSE(parsed.protocol_matches(300, std::string(32, 'a')));
+}
+
+TEST(DatasetThermoLog, SearchEntropyCannotCompleteTheEnsembleOrFabricateLogZ) {
+    DatasetThermoLog parsed;
+    parsed.consume("H_final = 2");
+    parsed.consume("F-like proxy F~ = -7");
+    parsed.consume("Mean CF = -12");
+    parsed.consume("Shannon conf entropy = 4.5 nats");
+    DockingResult result;
+    result.best_score = -5.0f;
+    apply_restart_thermo(result, parsed, 0, 300, 1);
+    EXPECT_TRUE(result.has_search_entropy_proxy);
+    EXPECT_FLOAT_EQ(result.search_entropy_proxy, 2.0f);
+    EXPECT_FALSE(result.has_free_energy);
+    EXPECT_TRUE(result.cf_fallback);
+    EXPECT_FLOAT_EQ(result.predicted_dG, -5.0f);
+    EXPECT_FLOAT_EQ(result.predicted_TdS, 0.0f);
+    EXPECT_FLOAT_EQ(result.shannon_entropy, 0.0f);
+    EXPECT_FALSE(result.has_ensemble_log_Z);
+    EXPECT_EQ(result.thermo_stage, "unavailable");
+}
+
+TEST(DatasetThermoLog, NamedFallbackIsIndependentOfLogZAndPreservesZero) {
+    for (const auto value : {"-1", "0"}) {
+        DatasetThermoLog parsed;
+        parsed.consume(std::string("[GRAND] A: log_Z=2.5 p_bind=1 dG=") + value);
+        DockingResult result;
+        result.best_score = -5;
+        apply_restart_thermo(result, parsed, 0, 300, 1);
+        EXPECT_TRUE(result.cf_fallback);
+        EXPECT_FLOAT_EQ(result.predicted_dG, std::stof(value));
+        EXPECT_FALSE(result.has_ensemble_log_Z);
+    }
+}
+
+TEST(DatasetThermoLog, PartialNonfiniteAmbiguousOrMismatchedRecordsFailClosed) {
+    for (const auto fields : {
+         "temperature_K=298 n=1 F=0 mean=0 S=0 log_Z=0",
+         "temperature_K=300 n=1 F=0 mean=1 S=0 log_Z=0",
+         "temperature_K=300 n=1 F=0 mean=0 S=0 log_Z=1",
+         "temperature_K=300 n=1 F=0 F=-1 mean=0 S=0 log_Z=0",
+         "temperature_K=300 n=1 F=0 mean=0 S=nan log_Z=0",
+         "temperature_K=300 n=1 F=0 mean=0 S=0 log_Z=0bad",
+         "temperature_K=300 n=1 F=0 mean=0 log_Z=0"}) {
+        DatasetThermoLog parsed;
+        parsed.consume("F-like proxy F~ = -10");
+        parsed.consume("Mean CF proxy <CF> = -10");
+        parsed.consume("S-like diagnostic = 0");
+        parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc");
+        parsed.consume(std::string("[ENSEMBLE] stage=post_rescore ") + fields +
+                       " claim_validity=proxy_only");
+        DockingResult result;
+        result.matrix_md5 = "9dc93717dfed0698006d88dd6a9627bc";
+        apply_restart_thermo(result, parsed, 0, 300, 1);
+        EXPECT_FALSE(result.has_free_energy) << fields;
+        EXPECT_FALSE(result.has_ensemble_log_Z);
+    }
+}
+
+TEST(DatasetThermoLog, UnverifiedOrForeignRegistrationIsUnavailable) {
+    for (const auto ligand : {"ga-ligand", "other"}) {
+        DatasetThermoLog parsed;
+        if (std::string(ligand) == "other")
+            parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc");
+        parsed.consume(std::string("[GRAND] log_Z=1 ligand=") + ligand +
+                       " n_modes=1 conc=1 temperature_K=300");
+        DockingResult result;
+        result.matrix_md5 = "9dc93717dfed0698006d88dd6a9627bc";
+        apply_restart_thermo(result, parsed, 0, 300, 1);
+        EXPECT_FALSE(result.has_ensemble_log_Z);
+    }
 }
 
 // =============================================================================

@@ -99,6 +99,87 @@ namespace fs = std::filesystem;
 
 namespace dataset {
 
+void apply_restart_thermo(DockingResult& result, const DatasetThermoLog& log,
+                          int restart, double temperature, double concentration) {
+    const bool compatible = log.protocol_matches(temperature, result.matrix_md5);
+    const bool complete = compatible && (!log.log_Z || log.protocol_temperature) &&
+        log.coherent(temperature, statmech::kB_kcal);
+    const auto dg = make_predicted_dg(complete, static_cast<float>(log.free_energy),
+                                      0.0f, std::isfinite(result.elected_cf)
+                                                ? result.elected_cf : result.best_score);
+    result.predicted_dG = !complete && compatible && log.fallback_dG
+        ? static_cast<float>(*log.fallback_dG) : dg.predicted_dG;
+    result.has_free_energy = dg.has_free_energy;
+    result.cf_fallback = dg.cf_fallback;
+    result.thermo_restart = restart;
+    if (!compatible) return;
+    if (log.search_entropy) {
+        result.has_search_entropy_proxy = true;
+        result.search_entropy_proxy = static_cast<float>(*log.search_entropy);
+    }
+    if (complete) {
+        result.thermo_stage = log.log_Z ? "post_rescore" : "legacy_search";
+        result.thermo_temperature_K = temperature;
+        result.thermo_sample_count = log.sample_count;
+        result.predicted_dH = static_cast<float>(log.mean_energy);
+        result.predicted_TdS = static_cast<float>(log.mean_energy - log.free_energy);
+        result.shannon_entropy = static_cast<float>(log.configurational_entropy / statmech::kB_kcal);
+    }
+    if (log.registered_at(temperature, concentration)) {
+        result.has_ensemble_log_Z = true;
+        result.ensemble_log_Z = *log.binding_log_Z;
+    }
+    for (const auto& line : log.diagnostics) {
+        auto number = [&](std::string_view key) {
+            return static_cast<float>(DatasetThermoLog::numeric_field(line, key).value_or(0.0));
+        };
+        if (line.starts_with("[THERMO]")) {
+            result.thermo_G_bind       = number("G_bind=");
+            result.thermo_H_vct        = number("H_vct=");
+            result.thermo_H_vct_raw    = number("H_vct_raw=");
+            const auto heavy = DatasetThermoLog::numeric_field(line, "n_heavy=").value_or(0);
+            if (heavy >= 0 && heavy <= std::numeric_limits<int>::max())
+                result.thermo_n_heavy = static_cast<int>(heavy);
+            result.thermo_TdS_shannon  = number("TdS_shannon=");
+            result.thermo_TdS_vib      = number("TdS_vib=");
+            result.thermo_D_vib        = number("D_vib=");
+            result.thermo_compensation = number("compensation=");
+            result.has_thermo = true;
+        } else if (line.starts_with("[THERMO2]")) {
+            result.thermo_report_T = number("report_T=");
+            result.thermo_I_ES = number("I_ES=");
+            result.thermo_CF_r2s = number("CF_r2s=");
+            result.thermo_binding_regime = DatasetThermoLog::field(line, "regime=");
+            result.has_thermo2 = true;
+        } else if (const auto value = DatasetThermoLog::numeric_field(line, "TdS_shannon=")) {
+            const auto gen = DatasetThermoLog::field(line, "gen=");
+            if (gen == "500]" || gen == "500") result.thermo_TdS_shannon_gen500 = static_cast<float>(*value);
+            if (gen == "1000]" || gen == "1000") result.thermo_TdS_shannon_gen1000 = static_cast<float>(*value);
+        }
+    }
+}
+
+// CSV readers must distinguish a measured zero from an absent observation.
+static std::string reported_number(bool available, double value) {
+    if (!available || !std::isfinite(value)) return "NA";
+    std::ostringstream out;
+    out << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+    return out.str();
+}
+
+static constexpr const char* ledger_header =
+    ",thermo_stage,thermo_temperature_K,thermo_sample_count,thermo_restart,"
+    "has_search_entropy_proxy,has_ensemble_log_Z";
+
+static void write_ledger_fields(std::ostream& out, const DockingResult& result) {
+    out << ',' << result.thermo_stage
+        << ',' << reported_number(result.has_free_energy, result.thermo_temperature_K)
+        << ',' << (result.thermo_sample_count > 0 ? std::to_string(result.thermo_sample_count) : "NA")
+        << ',' << result.thermo_restart
+        << ',' << (result.has_search_entropy_proxy ? 1 : 0)
+        << ',' << (result.has_ensemble_log_Z ? 1 : 0);
+}
+
 // Preserve a broad, fixed candidate set before any post-docking validator or
 // reranker runs. Candidate RMSD is diagnostic only and never affects retention.
 constexpr int kBenchmarkPoseLimitDefault = 50;
@@ -7850,7 +7931,8 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                           << " injecting FLEXAIDDS_RMSDST for .pop.tsv audit "
                           << "(no SCORE_NATIVE, no pose seed)\n";
             }
-            cmd << "OMP_NUM_THREADS=" << omp_per_worker << " "
+            cmd << "FLEXAIDDS_REPORT_PROTOCOL=1 "
+                << "OMP_NUM_THREADS=" << omp_per_worker << " "
                 << "OMP_PLACES=cores "
                 << "OMP_PROC_BIND=spread "
                 << "OMP_WAIT_POLICY=passive "
@@ -7873,6 +7955,9 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                 }
             }
 
+            if (entry.conc_M != 1.0)
+                cmd << "--conc " << std::setprecision(std::numeric_limits<double>::max_digits10)
+                    << entry.conc_M << " ";
             cmd << "-o " << shell_quote(ri_prefix) << " "
                 << "2>" << shell_quote(ri_dir + "/stderr.log") << " "
                 << ">" << shell_quote(ri_dir + "/stdout.log");
@@ -7991,7 +8076,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         // Check for output files: <prefix>_INI.pdb, clustered PDBs
         int n_poses = 0;
         float best_cf = std::numeric_limits<float>::infinity();
-        float best_dG = 0.0f;
 
         // Count clustered output PDBs
         try {
@@ -8011,16 +8095,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         long clashed_count = 0, total_evals = 0;
         // -1 == the engine did not report a count. NOT zero, NOT derived.
         long evals_actual_parsed = -1;
-        float free_energy_F = 0.0f;
-        bool have_free_energy = false;
-        float mean_energy_E = 0.0f;
-        bool have_mean_energy = false;
-        float entropy_conf_S = 0.0f;
-        bool have_entropy_conf = false;
-        float shannon_conf_nats = 0.0f;
-        bool have_shannon_conf_nats = false;
-        float h_final_parsed = 0.0f;
-        bool have_h_final = false;
         DatasetThermoLog thermo_log;
         if (stdout_file.is_open()) {
             std::string line;
@@ -8066,95 +8140,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                         } catch (...) {}
                     }
                 }
-                // "H_final = N"  (Shannon entropy at convergence)
-                if (line.find("H_final") != std::string::npos) {
-                    auto pos = line.find('=');
-                    if (pos != std::string::npos) {
-                        try {
-                            h_final_parsed = std::stof(line.substr(pos+1));
-                            have_h_final = true;
-                        }
-                        catch (...) {}
-                    }
-                }
-                // "[THERMO] G_bind=X H_vct=X H_vct_raw=X n_heavy=N TdS_shannon=X TdS_vib=X D_vib=X compensation=X"
-                if (line.find("[THERMO]") != std::string::npos) {
-                    auto parse_tag = [&](const char* tag) -> float {
-                        auto pos = line.find(tag);
-                        if (pos == std::string::npos) return 0.0f;
-                        pos += std::strlen(tag);
-                        try { return std::stof(line.substr(pos)); } catch (...) { return 0.0f; }
-                    };
-                    auto parse_int_tag = [&](const char* tag) -> int {
-                        auto pos = line.find(tag);
-                        if (pos == std::string::npos) return 0;
-                        pos += std::strlen(tag);
-                        try { return std::stoi(line.substr(pos)); } catch (...) { return 0; }
-                    };
-                    result.thermo_G_bind        = parse_tag("G_bind=");
-                    result.thermo_H_vct         = parse_tag("H_vct=");
-                    result.thermo_H_vct_raw     = parse_tag("H_vct_raw=");
-                    result.thermo_n_heavy       = parse_int_tag("n_heavy=");
-                    result.thermo_TdS_shannon   = parse_tag("TdS_shannon=");
-                    result.thermo_TdS_vib       = parse_tag("TdS_vib=");
-                    result.thermo_D_vib         = parse_tag("D_vib=");
-                    result.thermo_compensation  = parse_tag("compensation=");
-                    result.has_thermo           = true;
-                }
-                // "[THERMO2] report_T=X I_ES=X CF_r2s=X regime=STRING"
-                if (line.find("[THERMO2]") != std::string::npos) {
-                    auto parse_tag = [&](const char* tag) -> float {
-                        auto pos = line.find(tag);
-                        if (pos == std::string::npos) return 0.0f;
-                        pos += std::strlen(tag);
-                        try { return std::stof(line.substr(pos)); } catch (...) { return 0.0f; }
-                    };
-                    result.thermo_report_T = parse_tag("report_T=");
-                    result.thermo_I_ES     = parse_tag("I_ES=");
-                    result.thermo_CF_r2s   = parse_tag("CF_r2s=");
-                    {
-                        auto pos = line.find("regime=");
-                        if (pos != std::string::npos) {
-                            pos += std::strlen("regime=");
-                            auto end = line.find_first_of(" \t\r\n", pos);
-                            result.thermo_binding_regime =
-                                line.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
-                        }
-                    }
-                    result.has_thermo2 = true;
-                }
-                // P1: [GRAND] log_Z=... from BindingPopulation ensemble (emitted by top/cluster hook)
-                if (line.find("[GRAND]") != std::string::npos && line.find("log_Z=") != std::string::npos) {
-                    auto pos = line.find("log_Z=");
-                    if (pos != std::string::npos) {
-                        pos += 6;
-                        try { result.ensemble_log_Z = std::stod(line.substr(pos)); } catch (...) {}
-                    }
-                }
-                // "[THERMO_SNAP gen=N] TdS_shannon=V"
-                if (line.find("[THERMO_SNAP") != std::string::npos) {
-                    auto parse_snap_val = [&]() -> float {
-                        auto pos = line.find("TdS_shannon=");
-                        if (pos == std::string::npos) return std::numeric_limits<float>::quiet_NaN();
-                        pos += std::strlen("TdS_shannon=");
-                        try { return std::stof(line.substr(pos)); }
-                        catch (...) { return std::numeric_limits<float>::quiet_NaN(); }
-                    };
-                    if (line.find("gen=500") != std::string::npos)
-                        result.thermo_TdS_shannon_gen500  = parse_snap_val();
-                    else if (line.find("gen=1000") != std::string::npos)
-                        result.thermo_TdS_shannon_gen1000 = parse_snap_val();
-                }
-                // "  Shannon conf entropy    = N nats"
-                if (line.find("Shannon conf entropy") != std::string::npos) {
-                    auto pos = line.find('=');
-                    if (pos != std::string::npos) {
-                        try {
-                            shannon_conf_nats = std::stof(line.substr(pos+1));
-                            have_shannon_conf_nats = true;
-                        } catch (...) {}
-                    }
-                }
                 // Extract best contact-function score from pose remarks or GA trace lines.
                 if (line.find("REMARK CF=") != std::string::npos ||
                     line.find("cf=") != std::string::npos) {
@@ -8171,22 +8156,8 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                         } catch (...) {}
                     }
                 }
-                // Thermodynamic output lines
-                if (line.find("dG=") != std::string::npos || line.find("ΔG=") != std::string::npos) {
-                    auto pos = line.find("=");
-                    if (pos != std::string::npos) {
-                        try { best_dG = std::stof(line.substr(pos+1)); }
-                        catch (...) {}
-                    }
-                }
             }
         }
-        free_energy_F = thermo_log.free_energy;
-        have_free_energy = thermo_log.have_free_energy;
-        mean_energy_E = thermo_log.mean_energy;
-        have_mean_energy = thermo_log.have_mean_energy;
-        entropy_conf_S = thermo_log.configurational_entropy;
-        have_entropy_conf = thermo_log.have_configurational_entropy;
 
         // ── Parse [NATIVE_CF] from stderr.log ────────────────────────────────
         // Line format (emitted by native_score.cpp):
@@ -8216,7 +8187,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         if (skip && cached_csv_success) {
             n_poses = std::max(n_poses, cached_csv_num_poses);
             best_cf = cached_csv_best_score;
-            best_dG = cached_csv_predicted_dg;
             result.wall_time_s = cached_csv_wall_time_s;
         }
 
@@ -8291,12 +8261,12 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         // "Stuck" means the run exited without any saved pose/snapshot; do not
         // reject a completed run solely because FlexAID's cumulative clash counter
         // exceeds the saved-snapshot count.
-        result.stuck = (n_poses == 0 && result.clash_rate > 0.95f && have_free_energy && free_energy_F > 0.0f);
+        result.stuck = (n_poses == 0 && result.clash_rate > 0.95f && thermo_log.have_free_energy && thermo_log.free_energy > 0.0);
         if (result.stuck) {
             std::cerr << "  [STUCK] " << entry.pdb_id
                       << "  clash=" << std::fixed << std::setprecision(1)
                       << (result.clash_rate * 100.0f) << "%"
-                      << "  F~=" << free_energy_F << " [proxy scale]"
+                      << "  F~=" << thermo_log.free_energy << " [proxy scale]"
                       << "  — likely bad SDF bonds or grid placement\n";
         }
 
@@ -8340,62 +8310,10 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         // path ending in "_INI.pdb" → ini_elitism; anything else → ga_cluster.
         // The old CF-tolerance ±0.01 missed cases like 1SJ0 (diff=0.17).
         result.seed_echo = false;   // overwritten below once best_pose_pdb is known
-        // predicted_dG CSV column: ensemble F estimate when Post-GA Helmholtz F
-        // is available; otherwise best_dG parse or CF fallback. NOT experimental
-        // binding free energy ΔG unless the full validated ledger path applies.
-        // Machine-readable flags: has_free_energy + cf_fallback (never treat CF
-        // as experimental ΔG_bind).
-        {
-            const auto dg = make_predicted_dg(
-                have_free_energy, free_energy_F, best_dG, best_cf);
-            result.predicted_dG = dg.predicted_dG;
-            result.has_free_energy = dg.has_free_energy;
-            result.cf_fallback = dg.cf_fallback;
-            if (skip && cached_csv_success) {
-                // Cached rows may already carry provenance; prefer those flags
-                // when the columns exist so a resume does not relabel F as CF.
-                if (cached_csv_has_free_energy) {
-                    result.has_free_energy = true;
-                    result.cf_fallback = cached_csv_cf_fallback;
-                }
-            }
-        }
-        // Keep the GA collapse diagnostic alive under its own name.
-        result.search_entropy_proxy = have_h_final ? h_final_parsed : 0.0f;
-
-        // Thermodynamic Shannon entropy is the conformational -Σ p_i ln p_i over
-        // the Boltzmann ensemble. Prefer the explicit ShannonThermoStack line; if
-        // absent, reconstruct it from S_conf = kB * H. Legacy runs that only
-        // emitted H_final fall back to that proxy so old CSVs stay usable.
-        if (have_shannon_conf_nats) {
-            result.shannon_entropy = shannon_conf_nats;
-        } else if (have_entropy_conf) {
-            result.shannon_entropy =
-                entropy_conf_S / static_cast<float>(statmech::kB_kcal);
-        } else if (have_h_final) {
-            result.shannon_entropy = h_final_parsed;
-        }
-
-        // Configurational thermodynamic ledger (ensemble estimates, not exp. ΔG):
-        //   F_est ≈ Helmholtz F from StatMech (stored in predicted_dG column)
-        //   ΔH_est ≈ <E>
-        //   TΔS_est = <E> - F = T * S_conf = kBT * H_conf
-        const float temperature_K = static_cast<float>(config.temperature);
-        const float kBT = static_cast<float>(statmech::kB_kcal) * temperature_K;
-        if (have_free_energy && have_mean_energy) {
-            result.predicted_dH  = mean_energy_E;
-            result.predicted_TdS = mean_energy_E - free_energy_F;
-        } else if (have_free_energy && have_entropy_conf) {
-            result.predicted_TdS = temperature_K * entropy_conf_S;
-            result.predicted_dH  = result.predicted_dG + result.predicted_TdS;
-        } else if (have_free_energy && have_shannon_conf_nats) {
-            result.predicted_TdS = kBT * shannon_conf_nats;
-            result.predicted_dH  = result.predicted_dG + result.predicted_TdS;
-        } else if (have_free_energy && have_h_final) {
-            // Legacy fallback for pre-ShannonThermoStack logs.
-            result.predicted_TdS = kBT * h_final_parsed;
-            result.predicted_dH  = result.predicted_dG + result.predicted_TdS;
-        }
+        // Keep the incumbent election gate on restart 0. The reported
+        // thermodynamic fields below come from the *final* elected restart.
+        const float election_search_entropy =
+            static_cast<float>(thermo_log.search_entropy.value_or(0.0));
 
         // Runtime completion is tracked separately from benchmark success.
         // The latter is only true once we have a valid pose RMSD under 2 Å.
@@ -8558,14 +8476,14 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                         // Narrow selector rescue to 1Q4G-like medium-entropy,
                         // high-pose-count cases; avoid diffuse tails such as 1TW6.
                         const bool high_entropy_gate =
-                            have_h_final &&
-                            result.search_entropy_proxy >= 0.8f &&
-                            result.search_entropy_proxy <= 1.2f &&
+                            thermo_log.search_entropy.has_value() &&
+                            election_search_entropy >= 0.8f &&
+                            election_search_entropy <= 1.2f &&
                             n_poses >= 80 &&
                             n_poses <= 200;
                         const bool low_entropy_gate =
-                            have_h_final &&
-                            result.search_entropy_proxy <= 0.45f &&
+                            thermo_log.search_entropy.has_value() &&
+                            election_search_entropy <= 0.45f &&
                             n_poses <= 1;
 
                         int best_i = -1;
@@ -9024,6 +8942,14 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                     catch (...) { result.elected_cluster = -1; }
                 }
             }
+            // Consensus can replace the initial winner. Never borrow another
+            // restart's partition or entropy when its output is missing.
+            if (result.elected_restart > 0) {
+                thermo_log = {};
+                std::ifstream elected_stdout(fs::path(elected_pose_pdb).parent_path() / "stdout.log");
+                for (std::string line; std::getline(elected_stdout, line); )
+                    thermo_log.consume(line);
+            }
             // Exact emitted-pose CF audit from the elected artifact.
             {
                 std::ifstream pf(elected_pose_pdb);
@@ -9051,6 +8977,10 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                         result.score_pose_consistent = value.rfind("true", 0) == 0;
                     }
                 }
+            }
+            if (result.elected_restart >= 0 && result.elected_restart < n_restarts) {
+                apply_restart_thermo(result, thermo_log, result.elected_restart,
+                                     config.temperature, entry.conc_M);
             }
             const std::string elect_dst = out_dir + "/elected_pose.pdb";
             std::string copy_err;
@@ -9665,22 +9595,15 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         // ── TargetServer: register completed session ─────────────────────
         {
             auto ts_it2 = target_servers_.find(entry.receptor_path);
-            if (ts_it2 != target_servers_.end() && docking_completed) {
+            if (ts_it2 != target_servers_.end() && docking_completed && result.has_ensemble_log_Z) {
                 auto& sess = sessions[idx];
                 sess.completed = true;
                 sess.n_poses = result.num_poses;
-                // best_energy / log_Z use predicted_dG (ensemble F estimate, or CF
-                // fallback when the ledger is absent) — not experimental ΔG_bind.
-                sess.best_energy = static_cast<double>(result.predicted_dG);
-                sess.conc_M = entry.conc_M; // P3: per-ligand
-                // P1: use real ensemble_log_Z if emitted by binary (from BindingPop.get_log_Z() via cluster hook)
-                // else fallback to approx. This replaces the dG/kT proxy when available.
-                if (result.ensemble_log_Z != 0.0) {
-                    sess.log_Z = result.ensemble_log_Z;
-                } else {
-                    sess.log_Z = -static_cast<double>(result.predicted_dG) /
-                                 (statmech::kB_kcal * static_cast<double>(config.temperature));
-                }
+                // The session and its F-like score must describe the same
+                // BindingPopulation. In particular, log_Z == 0 means Z == 1.
+                sess.log_Z = result.ensemble_log_Z;
+                sess.best_energy = -statmech::kB_kcal * config.temperature * sess.log_Z;
+                sess.conc_M = entry.conc_M;
                 // TODO: best_center / conformer_populations from actual BindingMode data.
                 // Live call — do not comment this out; GPF/TargetServer depends on it.
                 ts_it2->second->register_result(sess);
@@ -9741,21 +9664,19 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                            "cf_best_cluster,"
                            "report_T,I_ES,CF_r2s,binding_regime,ensemble_log_Z,"
                            "rmsd_fail_reason,docking_exit_code,docking_completed,matrix_md5,"
-                           // evals_actual LAST, per the position-stability rule
-                           // below. -1 means the engine reported no count; it is
-                           // NOT zero and NOT pop x generations. Added to header
-                           // and row together.
-                           "has_free_energy,cf_fallback,evals_actual\n";
+                           // Preserve existing column positions. New ledger
+                           // fields follow the measured evaluation count.
+                           "has_free_energy,cf_fallback,evals_actual" << ledger_header << "\n";
                     ofs << std::fixed << std::setprecision(4)
                         << result.pdb_id << ","
                         << result.best_score << ","
                         << result.rmsd_to_crystal << ","
                         << result.rmsd_hungarian << ","
                         << result.predicted_dG << ","
-                        << result.predicted_dH << ","
-                        << result.predicted_TdS << ","
-                        << result.shannon_entropy << ","
-                        << result.search_entropy_proxy << ","
+                        << reported_number(result.has_free_energy, result.predicted_dH) << ","
+                        << reported_number(result.has_free_energy, result.predicted_TdS) << ","
+                        << reported_number(result.has_free_energy, result.shannon_entropy) << ","
+                        << reported_number(result.has_search_entropy_proxy, result.search_entropy_proxy) << ","
                         << result.num_poses << ","
                         << result.wall_time_s << ","
                         << (result.success ? 1 : 0) << ","
@@ -9838,12 +9759,14 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                         << result.thermo_I_ES << ","
                         << result.thermo_CF_r2s << ","
                         << "\"" << result.thermo_binding_regime << "\","
-                        << result.ensemble_log_Z << ","
+                        << reported_number(result.has_ensemble_log_Z, result.ensemble_log_Z) << ","
                         << result.rmsd_fail_reason << "," << result.docking_exit_code
                         << "," << (result.docking_completed ? 1 : 0) << "," << result.matrix_md5
                         << "," << (result.has_free_energy ? 1 : 0)
                         << "," << (result.cf_fallback ? 1 : 0)
-                        << "," << result.evals_actual << "\n";
+                        << "," << result.evals_actual;
+                    write_ledger_fields(ofs, result);
+                    ofs << "\n";
                 }
             } catch (...) {
                 // Per-complex CSV is best-effort; failures are non-fatal.
@@ -9909,11 +9832,13 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         for (size_t i = 0; i < entries.size(); ++i) {
             if (entries[i].receptor_path == receptor_path) {
                 clr.n_ligands++;
-                if (report.results[i].success) clr.n_completed++;
+                if (report.results[i].docking_completed) clr.n_completed++;
             }
         }
 
         // Get ranked ligands from grand partition function Ξ
+        // An incomplete competitor set would silently change the denominator.
+        if (ts->completed_sessions() != clr.n_ligands) continue;
         if (ts->completed_sessions() >= 2) {
             clr.ranked_ligands = ts->rank_ligands();
         }
@@ -10236,7 +10161,8 @@ void DatasetRunner::write_report(const BenchmarkReport& report,
         }
         // Appended at END (not mid-header): column names are position-stable
         // for live campaigns; new diagnostics go last.
-        ofs << ",rmsd_fail_reason,docking_exit_code,docking_completed,matrix_md5,pb_ran,pb_n_checks,pb_n_pass,pb_n_fail,has_free_energy,cf_fallback,evals_actual\n";
+        ofs << ",rmsd_fail_reason,docking_exit_code,docking_completed,matrix_md5,pb_ran,pb_n_checks,pb_n_pass,pb_n_fail,has_free_energy,cf_fallback,evals_actual"
+            << ledger_header << ",ensemble_log_Z\n";
 
         for (const auto& r : report.results) {
             ofs << std::fixed << std::setprecision(4)
@@ -10245,10 +10171,10 @@ void DatasetRunner::write_report(const BenchmarkReport& report,
                 << r.rmsd_to_crystal << ","
                 << r.rmsd_hungarian << ","
                 << r.predicted_dG << ","
-                << r.predicted_dH << ","
-                << r.predicted_TdS << ","
-                << r.shannon_entropy << ","
-                << r.search_entropy_proxy << ","
+                << reported_number(r.has_free_energy, r.predicted_dH) << ","
+                << reported_number(r.has_free_energy, r.predicted_TdS) << ","
+                << reported_number(r.has_free_energy, r.shannon_entropy) << ","
+                << reported_number(r.has_search_entropy_proxy, r.search_entropy_proxy) << ","
                 << r.num_poses << ","
                 << r.wall_time_s << ","
                 << (r.success ? 1 : 0) << ","
@@ -10319,7 +10245,9 @@ void DatasetRunner::write_report(const BenchmarkReport& report,
                 << "," << r.pb_n_pass << "," << r.pb_n_fail
                 << "," << (r.has_free_energy ? 1 : 0)
                 << "," << (r.cf_fallback ? 1 : 0)
-                << "," << r.evals_actual << "\n";
+                << "," << r.evals_actual;
+            write_ledger_fields(ofs, r);
+            ofs << ',' << reported_number(r.has_ensemble_log_Z, r.ensemble_log_Z) << "\n";
         }
 
         ofs.close();
