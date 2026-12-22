@@ -11,6 +11,9 @@ Examples:
 - Thermodynamic properties with edge case distributions
 """
 
+import math
+from statistics import mean
+
 import pytest
 
 # Import hypothesis strategies if available
@@ -91,31 +94,30 @@ def test_energy_calculation_finite(energy_val):
 @given(
     st.lists(st.floats(min_value=-100, max_value=100), min_size=1, max_size=100)
 )
+@example([86.07609202375224] * 3)
 @settings(max_examples=50)
 def test_energy_averaging_stable(energies):
-    """
-    Property: Averaging energies should be numerically stable.
+    """Check the arithmetic reference and the engine's canonical mean."""
+    from flexaidds.thermodynamics import StatMechEngine, kB_kcal
 
-    This test generates lists of energies and verifies that
-    averaging doesn't produce NaN or Inf.
-    """
-    assume(len(energies) > 0)
-
-    # Simulate energy averaging
-    avg = sum(energies) / len(energies)
-
-    # Property: Average should be within range of inputs
-    if len(energies) > 0:
-        assert min(energies) <= avg <= max(energies)
-
-    # Property: Should be finite
-    assert not (avg != avg)
+    # Rounding the sum before dividing can move a constant sample by one ULP.
+    # statistics.mean accumulates the exact ratios of the input floats.
+    avg = mean(energies)
+    assert min(energies) <= avg <= max(energies)
+    temperature = 300.0
+    engine = StatMechEngine(temperature)
+    engine.add_samples(energies)
+    observed = engine.compute().mean_energy
+    weights = [math.exp(-e / (kB_kcal * temperature)) for e in energies]
+    expected = math.fsum(e * w for e, w in zip(energies, weights)) / math.fsum(weights)
+    assert math.isfinite(observed)
+    assert observed == pytest.approx(expected, rel=1e-12, abs=1e-12)
 
 
 # ─── Property: Thermodynamics Invariants ──────────────────────────────────────
 
 @given(
-    st.floats(min_value=0.01, max_value=10.0),  # Temperature in arbitrary units
+    st.floats(min_value=0.01, max_value=10.0),  # Temperature in kelvin
     st.floats(min_value=-100, max_value=100),   # Enthalpy
 )
 def test_boltzmann_weight_normalized(temperature, enthalpy):
@@ -124,17 +126,11 @@ def test_boltzmann_weight_normalized(temperature, enthalpy):
 
     This test verifies the fundamental invariant: P(state) = 1.0 for one state.
     """
-    assume(temperature > 0)
+    from flexaidds.thermodynamics import StatMechEngine
 
-    # Boltzmann weight: exp(-E/kT)
-    kb_t = 8.314e-3 * temperature  # R in kcal/mol·K
-    assume(kb_t > 0)
-
-    if abs(kb_t) > 1e-10:
-        weight = 1.0  # Single state always has weight 1.0
-
-        # Property: Weight should be exactly 1.0 for single state
-        assert weight == 1.0
+    engine = StatMechEngine(temperature)
+    engine.add_sample(enthalpy)
+    assert list(engine.boltzmann_weights()) == [1.0]
 
 
 @given(
@@ -151,17 +147,14 @@ def test_partition_function_positive(energy_list):
 
     Partition function Z = sum(exp(-E_i/kT)) should always be > 0.
     """
-    assume(len(energy_list) >= 2)
+    from flexaidds.thermodynamics import StatMechEngine, kB_kcal
 
-    kt = 0.5  # Temperature factor
-    assume(kt > 0)
-
-    # Calculate partition function
-    z = sum(2.718281828**(-(e/kt)) for e in energy_list)
-
-    # Property: Z should be positive
-    assert z > 0
-    assert not (z != z)  # Not NaN
+    temperature = 300.0
+    engine = StatMechEngine(temperature)
+    engine.add_samples(energy_list)
+    z = math.fsum(math.exp(-e / (kB_kcal * temperature)) for e in energy_list)
+    assert z > 0 and math.isfinite(z)
+    assert engine.compute().log_Z == pytest.approx(math.log(z), rel=1e-12)
 
 
 # ─── Property: String Handling Safety ──────────────────────────────────────────
