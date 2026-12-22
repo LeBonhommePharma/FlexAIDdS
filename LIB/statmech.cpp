@@ -188,7 +188,7 @@ StatMechEngine::StatMechEngine(double temperature_K,
     , beta_selection_(1.0 / temperature_K)   // 1/T convention for GA/cluster selection (P1)
     , provenance_(provenance)
 {
-    if (temperature_K <= 0.0)
+    if (!std::isfinite(temperature_K) || temperature_K <= 0.0)
         throw std::invalid_argument("StatMechEngine: temperature must be > 0");
 }
 
@@ -208,21 +208,93 @@ double StatMechEngine::log_sum_exp(std::span<const double> x) {
 
 // ─── compute ─────────────────────────────────────────────────────────────────
 
+namespace {
+// Preserve the existing SIMD reduction for ordinary unit-mass samples. A
+// zero-mass state must never set the energy origin. Native legacy input
+// treats negative and non-finite counts as zero, as compute() always has.
+struct CanonicalSupport {
+    double origin = std::numeric_limits<double>::infinity();
+    double maximum = -std::numeric_limits<double>::infinity();
+    bool weighted = false;
+
+    explicit CanonicalSupport(std::span<const State> samples) {
+        for (const auto& sample : samples) {
+            if (!std::isfinite(sample.energy))
+                throw std::runtime_error("StatMechEngine: non-finite sample energy");
+            weighted |= sample.count != 1.0;
+            if (!std::isfinite(sample.count) || sample.count <= 0.0) continue;
+            origin = std::min(origin, sample.energy);
+            maximum = std::max(maximum, sample.energy);
+        }
+        if (!std::isfinite(origin))
+            throw std::runtime_error("StatMechEngine: no positive-multiplicity samples");
+    }
+
+    bool needs_centering(double kT) const {
+        // Subtracting raw second moments loses two digits for each digit
+        // by which the offset exceeds the spread. Retain at least a third
+        // of the mantissa on that path, otherwise use centered moments.
+        constexpr double tolerance = 0x1p-17;
+        return weighted || std::abs(origin) * tolerance > std::max(kT, maximum - origin);
+    }
+
+    double normalize(std::span<const State> samples, double beta,
+                     std::vector<double>& weights) const {
+        double peak = -std::numeric_limits<double>::infinity();
+        weights.resize(samples.size());
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const auto& s = samples[i];
+            weights[i] = std::isfinite(s.count) && s.count > 0.0
+                ? std::log(s.count) - beta * (s.energy - origin)
+                : -std::numeric_limits<double>::infinity();
+            peak = std::max(peak, weights[i]);
+        }
+        double sum = 0.0;
+        for (auto& weight : weights) {
+            weight = std::exp(weight - peak);
+            sum += weight;
+        }
+        for (auto& weight : weights) weight /= sum;
+        return peak + std::log(sum);
+    }
+
+    Thermodynamics moments(std::span<const State> samples, double T,
+                           ScientificProvenance provenance) const {
+        const double kT = kB_kcal * T;
+        std::vector<double> probabilities;
+        const double log_norm = normalize(samples, 1.0 / kT, probabilities);
+        double mean = 0.0;
+        for (std::size_t i = 0; i < samples.size(); ++i)
+            if (probabilities[i] > 0.0) mean += probabilities[i] * (samples[i].energy - origin);
+        double variance = 0.0;
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            if (!(probabilities[i] > 0.0)) continue;
+            const double deviation = (samples[i].energy - origin) - mean;
+            variance += probabilities[i] * deviation * deviation;
+        }
+        Thermodynamics th;
+        th.temperature = T;
+        th.log_Z = log_norm - origin / kT;
+        th.free_energy = origin - kT * log_norm;
+        th.mean_energy = origin + mean;
+        th.mean_energy_sq = th.mean_energy * th.mean_energy + variance;
+        th.heat_capacity = variance / (kT * T);
+        th.std_energy = std::sqrt(variance);
+        th.entropy = (mean + kT * log_norm) / T;
+        th.provenance = provenance;
+        return th;
+    }
+};
+}  // namespace
+
 Thermodynamics StatMechEngine::compute() const {
     if (ensemble_.empty())
         throw std::runtime_error("StatMechEngine::compute: empty ensemble");
 
     const std::size_t N = ensemble_.size();
-    bool any_positive_multiplicity = false;
-    for (std::size_t i = 0; i < N; ++i) {
-        if (!std::isfinite(ensemble_[i].energy))
-            throw std::runtime_error("StatMechEngine::compute: non-finite sample energy");
-        if (std::isfinite(ensemble_[i].count) && ensemble_[i].count > 0.0) {
-            any_positive_multiplicity = true;
-        }
-    }
-    if (!any_positive_multiplicity)
-        throw std::runtime_error("StatMechEngine::compute: no positive-multiplicity samples");
+    const CanonicalSupport support(ensemble_);
+    if (support.needs_centering(kB_kcal * T_))
+        return support.moments(ensemble_, T_, provenance_);
 
     // Build array of log-weights:  w_i = ln(n_i) − β E_i
     std::vector<double> log_w(N);
@@ -332,21 +404,14 @@ Thermodynamics StatMechEngine::compute_at_temperature(double T_K) const
 {
     if (ensemble_.empty())
         throw std::runtime_error("StatMechEngine::compute_at_temperature: empty ensemble");
-    if (T_K <= 0.0)
+    if (!std::isfinite(T_K) || T_K <= 0.0)
         throw std::invalid_argument("StatMechEngine::compute_at_temperature: T_K must be > 0");
 
     const double beta_T = 1.0 / (kB_kcal * T_K);
     const std::size_t N = ensemble_.size();
-    bool any_positive_multiplicity = false;
-    for (std::size_t i = 0; i < N; ++i) {
-        if (!std::isfinite(ensemble_[i].energy))
-            throw std::runtime_error("StatMechEngine::compute_at_temperature: non-finite sample energy");
-        if (std::isfinite(ensemble_[i].count) && ensemble_[i].count > 0.0) {
-            any_positive_multiplicity = true;
-        }
-    }
-    if (!any_positive_multiplicity)
-        throw std::runtime_error("StatMechEngine::compute_at_temperature: no positive-multiplicity samples");
+    const CanonicalSupport support(ensemble_);
+    if (support.needs_centering(kB_kcal * T_K))
+        return support.moments(ensemble_, T_K, provenance_);
 
     // log-weights at the requested temperature
     std::vector<double> log_w(N);
@@ -530,62 +595,39 @@ ComponentAverages StatMechEngine::component_averages(
 
 // ─── boltzmann_weights ───────────────────────────────────────────────────────
 
-std::vector<double> StatMechEngine::boltzmann_weights() const {
-    if (ensemble_.empty()) return {};
-
-    const std::size_t N = ensemble_.size();
-
-    // Build raw energy array and use the unified dispatch layer.
-    std::vector<double> energies(N);
-    for (std::size_t i = 0; i < N; ++i)
-        energies[i] = ensemble_[i].energy;
-
-    auto result = flexaids::compute_boltzmann_batch(energies, beta_);
-
-    // Normalise weights accounting for multiplicities.
-    std::vector<double> w(N);
-    double Z_with_mult = 0.0;
-    for (std::size_t i = 0; i < N; ++i)
-        Z_with_mult += ensemble_[i].count * result.weights[i];
-
-    if (Z_with_mult > 0.0) {
-        for (std::size_t i = 0; i < N; ++i)
-            w[i] = ensemble_[i].count * result.weights[i] / Z_with_mult;
+namespace {
+std::vector<double> normalized_weights(std::span<const State> samples, double beta) {
+    if (samples.empty()) return {};
+    const CanonicalSupport support(samples);
+    std::vector<double> values(samples.size());
+    if (support.weighted) {
+        support.normalize(samples, beta, values);
+        return values;
     }
-    return w;
+    for (std::size_t i = 0; i < samples.size(); ++i) values[i] = samples[i].energy;
+    auto result = flexaids::compute_boltzmann_batch(values, beta);
+    const double total = std::accumulate(result.weights.begin(), result.weights.end(), 0.0);
+    if (!(total > 0.0) || !std::isfinite(total))
+        throw std::runtime_error("StatMechEngine: invalid total weight");
+    for (auto& w : result.weights) w /= total;
+    return std::move(result.weights);
+}
+}  // namespace
+
+std::vector<double> StatMechEngine::boltzmann_weights() const {
+    return normalized_weights(ensemble_, beta_);
 }
 
-// ─── selection_weights ───────────────────────────────────────────────────────
-// Identical to boltzmann_weights() but uses β_sel = 1/T (NOT the kB-folded
-// physical β). For GA/cluster selection only — see header for the rationale.
-
 std::vector<double> StatMechEngine::selection_weights() const {
-    if (ensemble_.empty()) return {};
-
-    const std::size_t N = ensemble_.size();
-
-    std::vector<double> energies(N);
-    for (std::size_t i = 0; i < N; ++i)
-        energies[i] = ensemble_[i].energy;
-
-    auto result = flexaids::compute_boltzmann_batch(energies, beta_selection_);
-
-    std::vector<double> w(N);
-    double Z_with_mult = 0.0;
-    for (std::size_t i = 0; i < N; ++i)
-        Z_with_mult += ensemble_[i].count * result.weights[i];
-
-    if (Z_with_mult > 0.0) {
-        for (std::size_t i = 0; i < N; ++i)
-            w[i] = ensemble_[i].count * result.weights[i] / Z_with_mult;
-    }
-    return w;
+    return normalized_weights(ensemble_, beta_selection_);
 }
 
 // ─── delta_G ─────────────────────────────────────────────────────────────────
 // ΔG = F_this − F_ref = −kT (ln Z_this − ln Z_ref)
 
 double StatMechEngine::delta_G(const StatMechEngine& reference) const {
+    if (T_ != reference.temperature())
+        throw std::invalid_argument("StatMechEngine::delta_G requires equal temperatures");
     auto this_th = this->compute();
     auto ref_th  = reference.compute();
     double kT = kB_kcal * T_;

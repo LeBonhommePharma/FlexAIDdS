@@ -1929,3 +1929,50 @@ int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
+TEST(CanonicalSupport, AbsentStatesCannotSetTheOriginOrAcquireNegativeMass) {
+    statmech::StatMechEngine e(300);
+    e.add_sample(-1e6, 0);
+    e.add_sample(-1000, -0.5);
+    e.add_sample(50, std::numeric_limits<double>::quiet_NaN());
+    e.add_sample(0, 1);
+    const std::vector<double> expected{0, 0, 0, 1};
+    EXPECT_EQ(e.boltzmann_weights(), expected);
+    EXPECT_EQ(e.selection_weights(), expected);
+    EXPECT_DOUBLE_EQ(e.compute().log_Z, 0);
+    EXPECT_DOUBLE_EQ(e.compute_at_temperature(310).mean_energy, 0);
+    e.clear();
+    e.add_sample(-1000, 0);
+    EXPECT_THROW(e.boltzmann_weights(), std::runtime_error);
+    EXPECT_THROW(e.selection_weights(), std::runtime_error);
+}
+
+TEST(CanonicalSupport, MultiplicityIsNormalizedInLogSpace) {
+    statmech::StatMechEngine e(300);
+    e.add_sample(4, 1e308);
+    e.add_sample(4, 1e308);
+    e.add_sample(4, 0);
+    EXPECT_EQ(e.boltzmann_weights(), (std::vector<double>{0.5, 0.5, 0}));
+    EXPECT_NEAR(e.compute().log_Z, std::log(1e308) + std::log(2.0) - 4 * e.beta(), 1e-11);
+}
+
+TEST(CanonicalSupport, HeatCapacityAndEntropyAreInvariantUnderLargeCommonOffsets) {
+    statmech::StatMechEngine ref(300);
+    ref.add_sample(0);
+    ref.add_sample(1);
+    for (const double shift : {-1e8, 1e6, 1e8}) {
+        statmech::StatMechEngine e(300);
+        e.add_sample(1 + shift);
+        e.add_sample(shift);
+        EXPECT_NEAR(e.compute().entropy, ref.compute().entropy, 1e-14);
+        EXPECT_NEAR(e.compute().heat_capacity, ref.compute().heat_capacity, 1e-14);
+        EXPECT_NEAR(e.compute_at_temperature(310).heat_capacity,
+                    ref.compute_at_temperature(310).heat_capacity, 1e-14);
+        EXPECT_NEAR(e.compute().free_energy - shift, ref.compute().free_energy, 1e-8);
+    }
+    statmech::StatMechEngine hot(600);
+    hot.add_sample(0);
+    EXPECT_THROW(ref.delta_G(hot), std::invalid_argument);
+    EXPECT_THROW((void)statmech::StatMechEngine(NAN), std::invalid_argument);
+    EXPECT_THROW(ref.compute_at_temperature(INFINITY), std::invalid_argument);
+}

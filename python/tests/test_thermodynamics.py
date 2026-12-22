@@ -361,3 +361,46 @@ def test_helmholtz_from_energies():
 
     got_F = helmholtz_from_energies(energies, T)
     assert math.isclose(expected_F, got_F, rel_tol=1e-9)
+
+
+@pytest.mark.parametrize("backend", ["StatMechEngine", "_PyStatMechEngine"])
+def test_mass_and_isothermal_invariants(backend):
+    from flexaidds import thermodynamics as therm
+
+    engine = getattr(therm, backend)
+    observed = engine(300)
+    observed.add_sample(-1e6, 0)
+    observed.add_sample(0, 1)
+    assert list(observed.boltzmann_weights()) == [0, 1]
+    assert observed.compute().log_Z == pytest.approx(0)
+    for invalid in (float("inf"), float("nan"), -1):
+        with pytest.raises(ValueError):
+            observed.add_sample(0, invalid)
+    other = engine(600)
+    other.add_sample(0)
+    with pytest.raises(ValueError, match="equal temperatures"):
+        observed.delta_G(other)
+    absent = engine(300)
+    absent.add_sample(-1, 0)
+    with pytest.raises(RuntimeError):
+        absent.boltzmann_weights()
+
+
+@pytest.mark.parametrize("backend", ["StatMechEngine", "_PyStatMechEngine"])
+def test_centered_fluctuations_and_extreme_multiplicities(backend):
+    from flexaidds import thermodynamics as therm
+
+    engine = getattr(therm, backend)
+    def observation(shift):
+        e = engine(300)
+        e.add_sample(shift)
+        e.add_sample(shift + 1)
+        return e.compute()
+    base = observation(0)
+    high = observation(1e8)
+    assert high.entropy == pytest.approx(base.entropy, abs=1e-13)
+    assert high.heat_capacity == pytest.approx(base.heat_capacity, abs=1e-13)
+    e = engine(300)
+    e.add_sample(10, 1e308)
+    e.add_sample(10, 1e308)
+    assert list(e.boltzmann_weights()) == pytest.approx([0.5, 0.5])

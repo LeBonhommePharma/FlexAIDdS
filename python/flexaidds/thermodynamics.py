@@ -732,7 +732,7 @@ class _PyStatMechEngine:
     def __init__(self, temperature_K: float,
                  provenance: Optional[ScientificProvenance] = None) -> None:
         self._T = float(temperature_K)
-        if self._T <= 0.0:
+        if not math.isfinite(self._T) or self._T <= 0.0:
             raise ValueError("StatMechEngine: temperature must be > 0")
         self._beta = 1.0 / (kB_kcal * self._T)
         self._states: List[Tuple[float, float]] = []
@@ -753,7 +753,7 @@ class _PyStatMechEngine:
 
     def add_sample(self, energy: float, multiplicity: float = 1.0) -> None:
         count = float(multiplicity)
-        if count < 0.0:
+        if not math.isfinite(count) or count < 0.0:
             raise ValueError("StatMechEngine: multiplicity must be non-negative")
         self._states.append((float(energy), count))
 
@@ -776,32 +776,34 @@ class _PyStatMechEngine:
     # thermodynamic computation
     # ------------------------------------------------------------------
 
-    def compute(self) -> Thermodynamics:
+    def _distribution(self) -> tuple[float, float, list[float]]:
+        """Return the positive-mass origin, shifted log partition and weights."""
         if not self._states:
             raise RuntimeError("No samples added to StatMechEngine before compute()")
-
-        energies = [energy for energy, _count in self._states]
-        log_w = [
-            (math.log(count) - self._beta * energy) if count > 0.0 else -math.inf
-            for energy, count in self._states
-        ]
-        max_log_w = max(log_w)
-        if not math.isfinite(max_log_w):
+        if any(not math.isfinite(e) for e, _ in self._states):
+            raise RuntimeError("StatMechEngine: non-finite sample energy")
+        origin = min((e for e, count in self._states if count > 0), default=math.inf)
+        if not math.isfinite(origin):
             raise RuntimeError("StatMechEngine: ensemble has zero total multiplicity")
+        logs = [math.log(count) - self._beta * (e - origin) if count > 0 else -math.inf
+                for e, count in self._states]
+        peak = max(logs)
+        relative = [math.exp(log_w - peak) for log_w in logs]
+        norm = math.fsum(relative)
+        return origin, peak + math.log(norm), [w / norm for w in relative]
 
-        log_Z = max_log_w + math.log(sum(math.exp(w - max_log_w) for w in log_w))
-
-        # Boltzmann weights
-        weights = [math.exp(w - log_Z) if math.isfinite(w) else 0.0 for w in log_w]
-
-        mean_e = sum(wi * ei for wi, ei in zip(weights, energies))
-        mean_e2 = sum(wi * ei * ei for wi, ei in zip(weights, energies))
-        var_e = mean_e2 - mean_e ** 2
-        std_e = math.sqrt(max(0.0, var_e))
-
-        free_energy = -kB_kcal * self._T * log_Z
+    def compute(self) -> Thermodynamics:
+        origin, log_norm, weights = self._distribution()
+        log_Z = log_norm - self._beta * origin
+        shifted = [(w, e - origin) for w, (e, _) in zip(weights, self._states) if w > 0]
+        mean = math.fsum(w * e for w, e in shifted)
+        var_e = math.fsum(w * (e - mean) * (e - mean) for w, e in shifted)
+        mean_e = origin + mean
+        mean_e2 = mean_e * mean_e + var_e
+        std_e = math.sqrt(var_e)
+        free_energy = origin - kB_kcal * self._T * log_norm
         heat_capacity = var_e / (kB_kcal * self._T ** 2)
-        entropy = (mean_e - free_energy) / self._T
+        entropy = mean / self._T + kB_kcal * log_norm
 
         return Thermodynamics(
             temperature=self._T,
@@ -877,16 +879,11 @@ class _PyStatMechEngine:
         return avg
 
     def boltzmann_weights(self) -> List[float]:
-        if not self._states:
-            return []
-        thermo = self.compute()
-        log_Z = thermo.log_Z
-        return [
-            count * math.exp(-self._beta * energy - log_Z) if count > 0.0 else 0.0
-            for energy, count in self._states
-        ]
+        return self._distribution()[2] if self._states else []
 
     def delta_G(self, other: "_PyStatMechEngine") -> float:
+        if self.temperature != other.temperature:
+            raise ValueError("StatMechEngine.delta_G requires equal temperatures")
         return self.compute().free_energy - other.compute().free_energy
 
 
@@ -935,13 +932,15 @@ class StatMechEngine:
         else:
             _apply_native_provenance(self._engine, self._provenance)
     
-    def add_sample(self, energy: float, multiplicity: int = 1) -> None:
+    def add_sample(self, energy: float, multiplicity: float = 1.0) -> None:
         """Add a single sampled configuration.
         
         Args:
             energy: Value in the domain declared by ``provenance``
             multiplicity: Degeneracy/sampling count (default 1)
         """
+        if not math.isfinite(multiplicity) or multiplicity < 0:
+            raise ValueError("StatMechEngine: multiplicity must be finite and non-negative")
         self._engine.add_sample(energy, multiplicity)
     
     def add_samples(self, energies) -> None:
