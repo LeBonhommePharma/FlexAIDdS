@@ -590,13 +590,13 @@ void DensityPeak_cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome
 
         // printf("i:%d\tCluster:%d\tFreq:%d\ttotCF:%g\tIndex:%d\n\n",i,pCluster->ID, pCluster->Frequency, pCluster->totCF, pChrom->index);
 		// outputting cluster center
-		for(k=0; k<GB->num_genes ; ++k) FA->opt_par[k] = pChrom->Chromosome->genes[k].to_ic;
+		for(k=0; k<FA->npar ; ++k) FA->opt_par[k] = pChrom->Chromosome->genes[k].to_ic;
 		
 		// Rebuild coordinates for output + populate per-optres CF breakdown.
 		// Use the emitted-pose CF (re-scored via ic2cf) for REMARK CF=, mirroring
 		// cluster.cpp; also emit CF.pose_score_consistent so the benchmark runner
 		// can audit whether the elected pose's CF matches the stored chromosome evalue.
-		CF = ic2cf(FA, VC, atoms, residue, cleftgrid, GB->num_genes, FA->opt_par);
+		CF = ic2cf(FA, VC, atoms, residue, cleftgrid, FA->npar, FA->opt_par);
 		const double emitted_cf = get_cf_evalue(&CF, FA);
 		const double score_delta = std::abs(emitted_cf - pChrom->Chromosome->evalue);
 		const bool score_pose_consistent = std::isfinite(emitted_cf) && score_delta <= 1e-4;

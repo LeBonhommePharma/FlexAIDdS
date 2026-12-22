@@ -292,6 +292,9 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 
 	// ═══ CCBM: Add discrete gene for receptor model index when multi-model is ON ═══
 	if (FA->multi_model && FA->n_models > 1) {
+		if (GB->num_genes >= MAX_NUM_GENES ||
+		    FA->model_strain.size() < static_cast<std::size_t>(FA->n_models))
+			throw FlexAIDException("Invalid CCBM model gene extent or missing strain values", 2);
 		FA->model_gene_index = GB->num_genes;  // last gene is the model selector
 		GB->num_genes++;  // add one gene for receptor conformer selection
 		printf("CCBM: multi-model mode enabled with %d conformers, model_gene_index=%d\n",
@@ -387,16 +390,6 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 
 	if(strcmp(GB->pop_init_method,"RANDOM") == 0){
 		set_gene_lim(FA, GB, (*gene_lim));
-		// ═══ CCBM: Set gene limits for model selection gene ═══
-		if (FA->multi_model && FA->n_models > 1 && FA->model_gene_index >= 0) {
-			int mg = FA->model_gene_index;
-			(*gene_lim)[mg].min = 0.0;
-			(*gene_lim)[mg].max = static_cast<double>(FA->n_models - 1);
-			(*gene_lim)[mg].del = 1.0;  // discrete steps
-			(*gene_lim)[mg].map = -1;   // no mapping
-			printf("CCBM: model gene %d: min=0 max=%d delta=1 (discrete)\n",
-			       mg, FA->n_models - 1);
-		}
 		set_bins((*gene_lim),GB->num_genes);
 
 	}else if(strcmp(GB->pop_init_method,"IPFILE") == 0){
@@ -1422,16 +1415,15 @@ int GA(FA_Global* FA, GB_Global* GB,VC_Global* VC,chromosome** chrom,chromosome*
 					// residue[].rot for rotamer genes. cluster.cpp's DUMP_POP can
 					// ignore that ("runs last: only frees follow"); here the GA
 					// continues for another generation, so every mutated field must
-					// be put back. GB->num_genes == FA->npar (gaboom.cpp:281), so
-					// one length covers opt_par.
+					// be put back. opt_par excludes the optional model selector.
 					std::vector<double> saved_par(FA->opt_par,
-					                              FA->opt_par + GB->num_genes);
+					                              FA->opt_par + FA->npar);
 					std::vector<int> saved_rot(static_cast<size_t>(FA->res_cnt) + 1);
 					for (int r = 1; r <= FA->res_cnt; ++r) saved_rot[r] = residue[r].rot;
 					double min_raw = 1e9, min_sym = 1e9, cf_at_min = 0.0;
 					double best_cf = 1e9, rmsd_at_best_cf = 0.0;
 					for (int c = 0; c < GB->num_chrom; ++c) {
-						for (int g = 0; g < GB->num_genes; ++g)
+						for (int g = 0; g < FA->npar; ++g)
 							FA->opt_par[g] = (*chrom)[c].genes[g].to_ic;
 						bool Hung = false;
 						const double rr = calc_rmsd(FA, atoms, residue, *cleftgrid,
@@ -2367,7 +2359,7 @@ int filter_deelig(FA_Global* FA, GB_Global* GB, chromosome* chrom, gene* genes, 
 			deelig_list[j] = GA_DEELIG_SENTINEL;
 
 		for(j=0; j<GB->num_genes; j++)
-			if(FA->map_par[j].typ == 2 && FA->map_par[j].bnd != -1)
+			if(j < FA->npar && FA->map_par[j].typ == 2 && FA->map_par[j].bnd != -1)
 				deelig_list[FA->map_par[j].bnd] = (int)(genes[j].to_ic+0.5);
 
 		/*
@@ -2402,7 +2394,7 @@ int filter_deelig(FA_Global* FA, GB_Global* GB, chromosome* chrom, gene* genes, 
 					deelig_list[j] = GA_DEELIG_SENTINEL;
 
 				for(j=0; j<GB->num_genes; j++)
-					if(FA->map_par[j].typ == 2 && FA->map_par[j].bnd != -1)
+					if(j < FA->npar && FA->map_par[j].typ == 2 && FA->map_par[j].bnd != -1)
 						deelig_list[FA->map_par[j].bnd] = (int)(genes[j].to_ic+0.5);
 				/*
 				printf("searched do-while deelig list = [");
@@ -3948,7 +3940,8 @@ cfstr eval_chromosome(FA_Global* FA,GB_Global* GB,VC_Global* VC,const genlim* ge
 	// (e.g., residual Vcontacts bounding-box checks) and return maximum penalty
 	// so the chromosome survives non-competitively rather than aborting the run.
 	try {
-		return (*function)(FA,VC,atoms,residue,cleftgrid,GB->num_genes,icv);
+		const int npar = flexaids::physical_parameter_count(FA, GB->num_genes);
+		return (*function)(FA,VC,atoms,residue,cleftgrid,npar,icv);
 	} catch (const FlexAIDException&) {
 		cfstr cf_penalty{};
 		cf_penalty.com = 99999.0;
@@ -3968,7 +3961,7 @@ void generate_random_individual(FA_Global* FA, GB_Global* GB, atom* atoms, gene*
 	for(int j=from_gene;j<to_gene;j++)
 	{
 		// side-chain optimization
-		if(FA->map_par[j].typ == 4)
+		if(j < FA->npar && FA->map_par[j].typ == 4)
 		{
 			int l=0;
 			while(FA->flex_res[l].inum != atoms[FA->map_par[j].atm].ofres){
@@ -4113,7 +4106,7 @@ void populate_chromosomes(FA_Global* FA,GB_Global* GB,VC_Global* VC,chromosome* 
 					chrom[i].genes[0].to_int32 = ictogene(&gene_lim[0],
 					                                       static_cast<double>(grid_idx));
 					if (want_pose_seed) {
-						for (int g = 1; g < GB->num_genes; g++) {
+						for (int g = 1; g < FA->npar; g++) {
 							// typ: -1 translation (gene0 only), 1 angle, 2 dihedral,
 							// 3 normal mode (skip), 4 other special.
 							const int typ = FA->map_par[g].typ;
@@ -4724,7 +4717,22 @@ long int read_pop_init_file(FA_Global* FA, GB_Global* GB, genlim* gene_lim, char
 void set_gene_lim(FA_Global* FA, GB_Global* GB, genlim* gene_lim)
 {
 
-	for(int ngenes=0;ngenes<GB->num_genes;ngenes++){
+	const int npar = flexaids::physical_parameter_count(FA, GB->num_genes);
+	if (npar < GB->num_genes) {
+		if (npar < 1 || GB->num_genes - npar != 1)
+			throw FlexAIDException("Invalid CCBM chromosome extent", 2);
+		FA->model_gene_index = npar;
+		auto& model = gene_lim[npar];
+		model.min = 0.0;
+		model.max = static_cast<double>(FA->n_models - 1);
+		model.del = 1.0;
+		model.map = -1;
+		model.nbin = FA->n_models;
+		model.bin = 1.0 / model.nbin;
+		printf("CCBM: model gene %d: min=0 max=%d delta=1 (discrete)\n",
+		       npar, FA->n_models - 1);
+	}
+	for(int ngenes=0;ngenes<npar;ngenes++){
 		gene_lim[ngenes].min=FA->min_opt_par[ngenes];
 		gene_lim[ngenes].max=FA->max_opt_par[ngenes];
 		gene_lim[ngenes].del=FA->del_opt_par[ngenes];

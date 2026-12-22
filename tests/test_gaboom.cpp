@@ -850,6 +850,70 @@ TEST_F(GaReproduction, RealLoopReportsCompletedWorkAndNoSecOverridesEveryStop) {
 }
 #endif
 
+TEST_F(GaReproduction, ModelSelectorStaysOutsideExactPhysicalParameterArrays) {
+    GaScopedEnvironment full("FLEXAIDDS_NO_SEC", "1");
+    GaScopedEnvironment receipt("FLEXAIDDS_GEN0_RECEIPT", nullptr);
+    GaScopedEnvironment shannon("FLEXAIDDS_USE_SHANNON", "0");
+    // The regional workspace owns exactly npar entries in every IC array.
+    double lo = 1, hi = 4, step = 3, optimum = 1;
+    int mapped = 1;
+    fa->min_opt_par = &lo;
+    fa->max_opt_par = &hi;
+    fa->del_opt_par = &step;
+    fa->map_opt_par = &mapped;
+    fa->opt_par = &optimum;
+    fa->htpmode = true;
+    fa->multi_model = true;
+    std::strcpy(fa->state_path, "unused-ga-test-state");
+    std::strcpy(gb.pop_init_method, "RANDOM");
+    gb.peaks = gb.scale = 1;
+    gb.seed = 12345;
+    gb.print_int = 10000;
+    gb.max_generations = 3;
+    gb.num_chrom = 32;
+    for (int count : {1, 2}) {
+        fa->n_models = count;
+        fa->model_strain.assign(count, 0.0);
+        if (count == 2) fa->model_strain[0] = 2.0;
+        const auto target = [](FA_Global* fa, VC_Global*, atom*, resid*, gridpoint*, int npar,
+                               double* coordinates) -> cfstr {
+            cfstr cf{};
+            // A physical scorer like ic2cf visits map_par once per input IC.
+            for (int j = 0; j < npar; ++j)
+                if (fa->map_par[j].atm != 1 || coordinates[j] < 1) cf.com = 1000;
+            if (npar != 1) cf.com = 1000;
+            return cf;
+        };
+        char gainp[] = "";
+        gridpoint* grid = nullptr;
+        int capacity = 0;
+        flexaids::GaChromosomeStorage owner;
+        GAContext local_context;
+        const auto survivors = GA(fa.get(), &gb, &vc, &owner.population, &owner.snapshots,
+                                  &owner.limits, atoms, residues, &grid, gainp,
+                                  &capacity, target, &local_context);
+        ASSERT_GT(survivors, 0);
+        ASSERT_EQ(gb.num_genes, count);
+        ASSERT_EQ(fa->model_gene_index, count == 2 ? 1 : -1);
+        EXPECT_DOUBLE_EQ(owner.population[0].evalue, 0);
+        EXPECT_DOUBLE_EQ(owner.snapshots[0].evalue, 0);
+        if (count == 2) {
+            EXPECT_DOUBLE_EQ(owner.population[0].genes[1].to_ic, 1);
+            EXPECT_DOUBLE_EQ(owner.snapshots[0].genes[1].to_ic, 1);
+            // The parent in ParallelDock reconstructs limits after the
+            // region's local GA and its arrays have gone out of scope.
+            fa->model_gene_index = -1;
+            genlim global[2]{};
+            set_gene_lim(fa.get(), &gb, global);
+            EXPECT_EQ(fa->model_gene_index, 1);
+            EXPECT_DOUBLE_EQ(global[1].min, 0);
+            EXPECT_DOUBLE_EQ(global[1].max, 1);
+            EXPECT_DOUBLE_EQ(global[1].nbin, 2);
+            EXPECT_DOUBLE_EQ(global[1].bin, 0.5);
+        }
+    }
+}
+
 TEST_F(GaReproduction, SteadyNeverAliasesParentAndOffspringStorage) {
     for (int generation = 0; generation < 3; ++generation) {
         advance();

@@ -647,7 +647,7 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
     
 		// cf=chrom[Clus_TOP[j]].app_evalue;
 
-		for(int k=0; k<GB->num_genes; ++k)
+		for(int k=0; k<FA->npar; ++k)
 		{
 			FA->opt_par[k] = chrom[Clus_TOP[j]].genes[k].to_ic;
 		}
@@ -663,7 +663,7 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
 		// Rebuild atom coordinates for PDB output and score that exact geometry.
 		// A clash penalty is evidence about the emitted pose, never a reason to
 		// substitute a stale search score.
-		cf=ic2cf(FA,VC,atoms,residue,cleftgrid,GB->num_genes,FA->opt_par);
+		cf=ic2cf(FA,VC,atoms,residue,cleftgrid,FA->npar,FA->opt_par);
 
 		// ── FLEXAIDDS_CONTACT_PROFILE (default OFF) ──────────────────────────
 		// Freeze the atom-type-pair contact-surface vector of the geometry the
@@ -1093,7 +1093,7 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
 				            "cf_total\tcf_com\tcf_wal\tpose_id\tis_elected\n");
 				bool Hung;
 				for (int c = 0; c < num_chrom; ++c) {
-					for (int g = 0; g < GB->num_genes; ++g)
+					for (int g = 0; g < FA->npar; ++g)
 						FA->opt_par[g] = chrom[c].genes[g].to_ic;
 					Hung = false;
 					const double rr = calc_rmsd(FA,atoms,residue,cleftgrid,
@@ -1102,7 +1102,7 @@ void cluster(FA_Global* FA, GB_Global* GB, VC_Global* VC, chromosome* chrom, gen
 					const double rs = calc_rmsd(FA,atoms,residue,cleftgrid,
 					                            FA->npar,FA->opt_par,Hung);
 					cfstr cc = ic2cf(FA,VC,atoms,residue,cleftgrid,
-					                 GB->num_genes,FA->opt_par);
+					                 FA->npar,FA->opt_par);
 					(void)cc;  // side effect: populates FA->optres[].cf components
 					double com_sum = 0.0, wal_sum = 0.0;
 					for (int r = 0; r < FA->num_optres; ++r) {

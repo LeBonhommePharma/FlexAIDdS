@@ -28,6 +28,14 @@
 #include "Vcontacts.h"
 #include "EnvFlags.h"  // flexaids::env_bool — for the NAN_RANK_GUARD gate below
 
+namespace flexaids {
+// The optional CCBM receptor selector is appended to the chromosome, outside
+// the physical IC arrays. Model identity and strain use the complete genome.
+inline int physical_parameter_count(const FA_Global* fa, int genes) noexcept {
+    return fa->multi_model && fa->n_models > 1 && genes > fa->npar ? fa->npar : genes;
+}
+} // namespace flexaids
+
 // Forward declaration for re-entrant GA context
 struct GAContext;
 

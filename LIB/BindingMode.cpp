@@ -869,7 +869,7 @@ void BindingMode::output_BindingMode(int num_result, char* end_strfile, char* tm
 		Rep = best;
 	}
 
-	for (int k = 0; k < this->Population->GB->num_genes; ++k) this->Population->FA->opt_par[k] = Rep->chrom->genes[k].to_ic;
+	for (int k = 0; k < this->Population->FA->npar; ++k) this->Population->FA->opt_par[k] = Rep->chrom->genes[k].to_ic;
 
 	// Ring pucker (LigandRingFlex Phase 2): emit the representative pose's
 	// furanose conformation alongside its standard genes. No-op when inactive.
@@ -883,7 +883,7 @@ void BindingMode::output_BindingMode(int num_result, char* end_strfile, char* tm
 	// Vcontacts can early-return a raw uncapped clash penalty that bypasses
 	// the per-contact wall cap and blows up the reported CF. Report the stored
 	// chromosome evalue — what the GA actually optimized.
-	CF = ic2cf(this->Population->FA, this->Population->VC, this->Population->atoms, this->Population->residue, this->Population->cleftgrid, this->Population->GB->num_genes, this->Population->FA->opt_par);
+	CF = ic2cf(this->Population->FA, this->Population->VC, this->Population->atoms, this->Population->residue, this->Population->cleftgrid, this->Population->FA->npar, this->Population->FA->opt_par);
 
 	snprintf(sufix, sizeof(sufix), "_%d_%d.pdb", minPoints, num_result);
 	snprintf(tmp_end_strfile, MAX_PATH__, "%s%s", end_strfile, sufix);
@@ -1134,7 +1134,7 @@ void BindingMode::output_dynamic_BindingMode(int num_result, char* end_strfile, 
 	int nModel = 1;
 	for (std::vector<Pose>::iterator Pose = this->Poses.begin(); Pose != this->Poses.end(); ++Pose, ++nModel)
 	{
-		for (int k = 0; k < this->Population->GB->num_genes; ++k) this->Population->FA->opt_par[k] = Pose->chrom->genes[k].to_ic;
+		for (int k = 0; k < this->Population->FA->npar; ++k) this->Population->FA->opt_par[k] = Pose->chrom->genes[k].to_ic;
 
 		// Ring pucker (LigandRingFlex Phase 2): emit each pose's furanose
 		// conformation alongside its standard genes. No-op when inactive.
@@ -1146,7 +1146,7 @@ void BindingMode::output_dynamic_BindingMode(int num_result, char* end_strfile, 
 		// Re-score is discarded for the REMARK CF line (emission clash
 		// early-return blows up the raw penalty); report the stored chromosome
 		// evalue — what the GA optimized.
-		CF = ic2cf(this->Population->FA, this->Population->VC, this->Population->atoms, this->Population->residue, this->Population->cleftgrid, this->Population->GB->num_genes, this->Population->FA->opt_par);
+		CF = ic2cf(this->Population->FA, this->Population->VC, this->Population->atoms, this->Population->residue, this->Population->cleftgrid, this->Population->FA->npar, this->Population->FA->opt_par);
 
 		char* remark_for_write = remark;
 		std::string unified_block;

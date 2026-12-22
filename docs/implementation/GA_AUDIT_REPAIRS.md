@@ -80,3 +80,18 @@ The focused regressions exercise synthetic populations, decoding, parent
 selection, interleaved jitter, and the real generation loop with a synthetic
 target. Use the full build and test procedure in METHODOLOGY.md §4 before
 integration. A passing synthetic fixture does not verify campaign outputs.
+
+## Regional multi-model chromosomes
+
+A multi-model chromosome has one more gene than the number of physical
+coordinates. The final gene selects the receptor model. The regional winner,
+its saved copy and the model-identity routines retain that gene. Coordinate
+reconstruction and CF evaluation use only the physical parameters. The
+single-model layout and the existing model-strain convention are unchanged.
+
+Regional docking still sets the translation step to the span of the local
+index range. For a region with more than two points, that choice can exclude
+interior grid indices from ordinary random initialization. This ownership
+repair leaves the sampling rule unchanged. The multi-model regression tests
+check array bounds and the selected receptor index. They do not establish
+coverage of the regional grid or accuracy of the conformer search.

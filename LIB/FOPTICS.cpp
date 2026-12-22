@@ -403,11 +403,11 @@ void FastOPTICS::output_3d_OPTICS_ordering(char* end_strfile, char* tmp_end_strf
         int nModel = 1;
 		for(std::vector<Pose>::iterator Pose = this->OPTICS.begin(); Pose != this->OPTICS.end(); ++Pose, ++nModel)
 		{
-			for(int k = 0; k < this->GB->num_genes; ++k) this->FA->opt_par[k] = Pose->chrom->genes[k].to_ic;
+			for(int k = 0; k < this->FA->npar; ++k) this->FA->opt_par[k] = Pose->chrom->genes[k].to_ic;
 			// Re-score is discarded for the REMARK CF line (emission clash
 			// early-return blows up the raw penalty); report the stored
 			// chromosome evalue — what the GA optimized.
-			CF = ic2cf(this->FA, this->VC, this->atoms, this->residue, this->cleftgrid, this->GB->num_genes, this->FA->opt_par);
+			CF = ic2cf(this->FA, this->VC, this->atoms, this->residue, this->cleftgrid, this->FA->npar, this->FA->opt_par);
 			char* remark_for_write = remark;
 			std::string unified_block;
 			if (flexaidds::remarks::unified_remarks_enabled()) {
@@ -563,7 +563,7 @@ std::vector<float> FastOPTICS::Vectorized_Cartesian_Coordinates(int chrom_index)
 
     std::vector<float> vChrom(this->nDimensions);
 
-	int npar = this->GB->num_genes;
+	int npar = this->FA->npar;
 
 	j = chrom_index;
 
@@ -1133,7 +1133,7 @@ std::vector<float> RandomProjectedNeighborsAndDensities::Randomized_CartesianCoo
 
     std::vector<float> vChrom(this->nDimensions);
 
-	int npar = this->top->GB->num_genes;
+	int npar = this->top->FA->npar;
 
 	for(i=0;i<npar;i++){ this->top->FA->opt_par[i] = genetoic(&this->top->gene_lim[i],roll_die()); }
 

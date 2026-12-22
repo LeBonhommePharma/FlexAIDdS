@@ -162,7 +162,12 @@ RegionResult ParallelDockManager::run_region(
     // FA->max_opt_par[0] = GLOBAL_NUM_GRD - 1, causing the GA to try to place
     // the ligand at global grid indices that don't exist in the subgrid.
     // Fix: deep-copy the opt_par arrays and patch index 0 for the subgrid.
-    int npar = ws.fa.npar;
+    const int npar = ws.fa.npar;
+    if (npar <= 0 || !ws.fa.min_opt_par || !ws.fa.max_opt_par ||
+        !ws.fa.del_opt_par || !ws.fa.map_opt_par)
+        throw FlexAIDException("ParallelDock requires physical parameter limits", 2);
+    // These arrays describe exactly npar physical coordinates. set_gene_lim()
+    // creates the optional model selector separately, outside those arrays.
     std::vector<double> sub_min_par(ws.fa.min_opt_par, ws.fa.min_opt_par + npar);
     std::vector<double> sub_max_par(ws.fa.max_opt_par, ws.fa.max_opt_par + npar);
     std::vector<double> sub_del_par(ws.fa.del_opt_par, ws.fa.del_opt_par + npar);
@@ -218,10 +223,8 @@ RegionResult ParallelDockManager::run_region(
        &ws.ga_ctx);
 
     // Collect results: snapshot energies for partition function + best chromosome
-    // GA() sets ws.gb.num_genes = FA->npar on entry; capture it NOW (after GA())
-    // so that best_genes.assign() uses the correct gene count (not 0).
-    int actual_num_genes = ws.gb.num_genes;
-    if (actual_num_genes <= 0) actual_num_genes = ws.fa.npar;  // safety fallback
+    // Carry every gene, including the optional trailing model selector.
+    const int actual_num_genes = ws.gb.num_genes;
     int n_snap = ws.gb.num_chrom;  // snapshot from last generation
     result.best_energy = 1e30;
 
@@ -283,7 +286,12 @@ bool ParallelDockManager::get_best_chromosome(chromosome& out_chrom,
         return false;
     }
 
-    int num_genes = (int)best_region->best_genes.size();
+    const int num_genes = FA_->npar + (FA_->multi_model && FA_->n_models > 1 ? 1 : 0);
+    if (best_region->best_genes.size() != static_cast<std::size_t>(num_genes)) {
+        fprintf(stderr, "ParallelDock: regional chromosome extent does not match parent\n");
+        out_global_grd_idx = -1;
+        return false;
+    }
 
     // Validate that out_chrom.genes is allocated (caller's responsibility)
     if (!out_chrom.genes) {

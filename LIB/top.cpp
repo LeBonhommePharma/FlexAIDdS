@@ -3250,8 +3250,8 @@ int main(int argc, char **argv){
 				// gene_lim: allocate using global FA parameters (GLOBAL grid limits).
 				// Gene[0] in chrom_snapshot[0] already holds the global grid index,
 				// so these limits are correct for downstream scoring + clustering.
-				GB->num_genes = FA->npar;
-				gene_lim = (genlim*)malloc(FA->npar * sizeof(genlim));
+				GB->num_genes = pd_num_genes;
+				gene_lim = (genlim*)malloc(pd_num_genes * sizeof(genlim));
 				if (gene_lim) {
 					set_gene_lim(FA, GB, gene_lim);
 

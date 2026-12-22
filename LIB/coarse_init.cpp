@@ -231,7 +231,8 @@ void run_coarse_pocket_scan(
 
             cfstr cf{};
             try {
-                cf = ic2cf(FA, VC, atoms, residue, cleftgrid, n_genes, icv);
+                cf = ic2cf(FA, VC, atoms, residue, cleftgrid,
+                           flexaids::physical_parameter_count(FA, n_genes), icv);
             } catch (...) {
                 // Scoring errors are non-fatal — skip this orientation.
                 continue;
