@@ -1322,9 +1322,8 @@ int main(int argc, char** argv) try {
     if (use_gpu) {
         std::cout << "  GPU:          " << gpu_backend << "\n";
     }
-    std::cout << "  GA:           pop=" << config.ga_population
-              << "  gen=" << config.ga_generations
-              << "  (" << (config.ga_population * config.ga_generations / 1000) << "k evals/complex)\n";
+    std::cout << "  Base GA:      pop=" << config.ga_population
+              << "  gen=" << config.ga_generations << "  (effective settings in attempts.csv)\n";
     std::cout << "  Temp:         " << config.temperature << " K\n";
     std::cout << "  Cluster:      " << config.clustering_algorithm << "\n";
     std::cout << "  Timeout/job:  " << config.per_job_timeout_s << " s\n";

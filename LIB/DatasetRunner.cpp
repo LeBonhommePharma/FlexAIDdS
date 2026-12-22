@@ -25,6 +25,7 @@
 #include "DatasetRunnerStats.h"  // PoseRmsdOutcome / hungarian_rmsd declarations
 #include "DatasetThermoLog.h"
 #include "DatasetResume.h"
+#include "DatasetRunEvidence.h"
 #include "AsyncPipeline.h"
 #include "BenchmarkRunner.h"
 #include "ProtocolConfig.h"
@@ -101,8 +102,8 @@ namespace fs = std::filesystem;
 namespace dataset {
 
 void apply_restart_thermo(DockingResult& result, const DatasetThermoLog& log,
-                          int restart, double temperature, double concentration) {
-    const bool compatible = log.protocol_matches(temperature, result.matrix_md5);
+                          int restart, int seed, double temperature, double concentration) {
+    const bool compatible = log.protocol_matches(temperature, result.matrix_md5, seed);
     const bool complete = compatible && (!log.log_Z || log.protocol_temperature) &&
         log.coherent(temperature, statmech::kB_kcal);
     // has_free_energy requires an internally consistent ensemble estimate.
@@ -117,6 +118,7 @@ void apply_restart_thermo(DockingResult& result, const DatasetThermoLog& log,
         ? static_cast<float>(*log.fallback_dG) : dg.predicted_dG;
     result.thermo_restart = restart;
     if (!compatible) return;
+    result.thermo_seed = log.protocol_seed.value_or(0);
     if (log.search_entropy) {
         result.has_search_entropy_proxy = true;
         result.search_entropy_proxy = static_cast<float>(*log.search_entropy);
@@ -173,7 +175,9 @@ static std::string reported_number(bool available, double value) {
 
 static constexpr const char* ledger_header =
     ",thermo_stage,thermo_temperature_K,thermo_sample_count,thermo_restart,"
-    "has_search_entropy_proxy,has_ensemble_log_Z,evidence_write_failed";
+    "has_search_entropy_proxy,has_ensemble_log_Z,evidence_write_failed,"
+    "thermo_seed,restarts_expected,evals_covered,evals_subtotal,"
+    "population_effective,generations_effective,high_dof_scale,ga_budget_verified";
 
 static void write_ledger_fields(std::ostream& out, const DockingResult& result) {
     out << ',' << result.thermo_stage
@@ -182,7 +186,12 @@ static void write_ledger_fields(std::ostream& out, const DockingResult& result) 
         << ',' << result.thermo_restart
         << ',' << (result.has_search_entropy_proxy ? 1 : 0)
         << ',' << (result.has_ensemble_log_Z ? 1 : 0)
-        << ',' << (result.evidence_write_failed ? 1 : 0);
+        << ',' << (result.evidence_write_failed ? 1 : 0)
+        << ',' << (result.thermo_seed > 0 ? std::to_string(result.thermo_seed) : "NA")
+        << ',' << result.restarts_expected << ',' << result.evals_covered << ',' << result.evals_subtotal
+        << ',' << result.population_effective << ',' << result.generations_effective
+        << ',' << reported_number(result.restarts_expected > 0, result.high_dof_scale)
+        << ',' << (result.ga_budget_verified ? 1 : 0);
 }
 
 // Preserve a broad, fixed candidate set before any post-docking validator or
@@ -6181,6 +6190,14 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
 
     // Resolve once for the receipt and every child. Validate any existing
     // observation and completed checkpoints before changing output.
+    std::vector<evidence::Budget> budgets;
+    budgets.reserve(entries.size());
+    for (const auto& entry : entries) {
+        const int fdih = config.force_rigid ? 0 : count_rotatable_bonds_sdf(entry.ligand_path);
+        const int ring = protocol_cfg_.ring_flex ? count_ring_pucker_dof_sdf(entry.ligand_path) : 0;
+        budgets.push_back(evidence::budget(config.ga_population, config.ga_generations, fdih, ring,
+                                           protocol_cfg_.eval_scale_dihedral, protocol_cfg_.budget_scale));
+    }
     resume::Run run;
     std::string matrix_md5, data_dir_arg;
     {
@@ -6303,7 +6320,7 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             }
         }
 
-        run = resume::prepare(entries, config, receipt, deterministic_ga_seed);
+        run = resume::prepare(entries, config, receipt, deterministic_ga_seed, budgets);
         matrix_md5 = receipt.matrix_md5;
         const auto data_dir = flexaids::fs_safe::canonical_or(fs::path(matrix_path).parent_path().string());
         if (!is_safe_exec_path(data_dir))
@@ -6529,7 +6546,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         // paths — cached and fresh — share the same variable definitions)
         std::string out_dir    = config.output_dir + "/" + entry.pdb_id;
         std::string out_prefix = out_dir + "/" + entry.pdb_id;
-        std::string stdout_path = out_dir + "/stdout.log";
 
         // ── Multi-restart pooling (FLEXAIDDS_RESTARTS=N) ─────────────────────
         // Run the GA N independent times per target using different random seeds.
@@ -6580,90 +6596,23 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                       << " completed attempt(s)\n";
         }
         int ret = 0;
+        const auto& budget = budgets[idx];
+        std::vector<evidence::Attempt> attempts(n_restarts);
+        for (int ri = 0; ri < n_restarts; ++ri) {
+            attempts[ri].seed = deterministic_ga_seed(entry.pdb_id, ri, protocol_cfg_.seed_base);
+            if (skip) attempts[ri].exit = 0; // verified completion marker
+        }
 
         if (!skip) {
             ensure_dir(out_dir);
-
-            // ── Eval-budget scaling ──────────────────────────────────────────────
-            // GA search space grows by one dimension per rotatable bond.  The
-            // engine's parameter vector is 4 (rigid body: 3 trans + 1 rotation)
-            // + fdih (one gene per perceived rotatable bond).  Keeping n_gen fixed
-            // at 500 for a 14-gene ligand (fdih=10) gives 2.5× fewer evals per
-            // dimension than for a rigid 4-gene ligand — which is exactly what the
-            // v18 rigid-vs-flex oracle gap (2.4% vs 1.2%) measured empirically.
-            // Scale: n_gen = ga_generations * ceil(n_genes / 4).
-            // force_rigid suppresses dihedral DoF → use fdih=0.
-            const int fdih_est = config.force_rigid
-                                 ? 0
-                                 : count_rotatable_bonds_sdf(entry.ligand_path);
-            // Ring pucker (LigandRingFlex Phase 2) adds DoF via a side-channel
-            // gene that does NOT pass through FA->npar — so fold its DoF into the
-            // budget scaling input here, but only when ring flex is enabled.
-            const int   ring_dof_est =
-                protocol_cfg_.ring_flex
-                ? count_ring_pucker_dof_sdf(entry.ligand_path) : 0;
-            const int n_genes  = 4 + fdih_est + ring_dof_est;
-
-            // ── Lever 1 (v50): dihedral eval-budget scaling ──────────────────
-            // Contract (normative for claim runs — agents: do not invert this):
-            //   **Modulate POPULATION (chromosomes), keep GENERATIONS fixed.**
-            // High-DoF ligands need more initial diversity H(X), not longer
-            // trajectories. Scaling n_gen is legacy and forbidden for new claim
-            // campaigns (mode 0). Base CLI pop×gen is the *base*, not the ceiling.
-            //
-            // Gated by FLEXAIDDS_EVAL_SCALE_DIHEDRAL (ProtocolConfig):
-            //   1 (default) = pop-scale by DoF; n_gen fixed at base
-            //   0           = legacy gen-scale ceil(n_genes/4) — NOT for claim runs
-            //   -1 / "off"  = fixed pop+gen — oracle-ceiling restore only
-            //
-            // Anti-pattern: --ga-population 1000 --ga-generations 6000 plus
-            // EVAL_SCALE_DIHEDRAL=-1 freezes the budget and disables pop modulation.
-            const int eval_scale_mode = protocol_cfg_.eval_scale_dihedral;
-            const int   n_flex_bonds   = fdih_est;
-            const int   n_gen_base     = config.ga_generations;
-            const int   pop_base       = config.ga_population;
-            int n_gen_scaled           = n_gen_base;  // generations fixed at base
-            int pop_scaled             = pop_base;    // population scaled by DoF
-            if (eval_scale_mode > 0) {
-                // ── Population-based eval scaling (chromosome / diversity axis) ──
-                // Rationale: GA search-space dimensionality grows with n_flex_bonds.
-                // Fixed small populations collapse early; scaling POPULATION raises
-                // initial Shannon entropy over genes so multi-basin ligands explore
-                // more hypotheses. Generations stay at n_gen_base (depth fixed).
-                // Total evals grow with pop_eff (not iso-budget); that is intentional.
-                //
-                // Scale: pop_effective = pop_base × max(1, n_flex_bonds / 4)
-                //        n_gen stays at n_gen_base (no generation inflation)
-                const float dihedral_scale =
-                    std::max(1.0f, static_cast<float>(n_flex_bonds) / 4.0f);
-                pop_scaled = static_cast<int>(
-                    std::lround(static_cast<double>(pop_base) * dihedral_scale));
-                fprintf(stderr,
-                        "[EVAL-SCALE] %s: n_flex_bonds=%d pop_base=%d pop_effective=%d n_gen=%d\n",
-                        entry.pdb_id.c_str(), n_flex_bonds, pop_base, pop_scaled, n_gen_scaled);
-            } else if (eval_scale_mode == 0) {
-                // LEGACY: generation inflation — not for three-engine / TIER-1 claim.
-                n_gen_scaled = n_gen_base * ((n_genes + 3) / 4);  // legacy ceil(n_genes/4)
-            } else {
-                // mode < 0: fixed budget (v43 / oracle-ceiling restore)
-                fprintf(stderr,
-                        "[EVAL-SCALE] %s: FIXED pop=%d n_gen=%d (no DoF scaling)\n",
-                        entry.pdb_id.c_str(), pop_scaled, n_gen_scaled);
-            }
-
-            // ── v27 high-DoF budget scaling (FLEXAIDDS_BUDGET_SCALE via ProtocolConfig) ──
-            // High-DoF ligands (n_genes >= 14): extra POPULATION multiplier only
-            // (generations still fixed). Not a generation budget multiplier.
-            const bool budget_scale_on = protocol_cfg_.budget_scale;
-            double budget_scale_factor = 1.0;
-            if (budget_scale_on && n_genes >= 14) {
-                budget_scale_factor = std::max(1.0,
-                                               static_cast<double>(n_genes) / 7.0);
-                pop_scaled = static_cast<int>(
-                    std::lround(static_cast<double>(pop_scaled) * budget_scale_factor));
-            }
-            fprintf(stderr, "[EVAL-BUDGET] %s: fdih=%d ring_dof=%d n_genes=%d budget_scale=%.3f n_gen=%d pop=%d\n",
-                    entry.pdb_id.c_str(), fdih_est, ring_dof_est, n_genes, budget_scale_factor, n_gen_scaled, pop_scaled);
+            const int pop_base = config.ga_population;
+            const int pop_scaled = budget.population;
+            const int n_gen_scaled = budget.generations;
+            fprintf(stderr, "[EVAL-BUDGET] %s: fdih=%d ring_dof=%d n_genes=%lld budget_scale=%.3f "
+                            "n_gen=%d pop=%d eval_scale_dihedral=%d high_dof_enabled=%d\n",
+                    entry.pdb_id.c_str(), budget.dihedrals, budget.ring_dof,
+                    4LL + budget.dihedrals + budget.ring_dof, budget.high_dof_scale,
+                    n_gen_scaled, pop_scaled, protocol_cfg_.eval_scale_dihedral, protocol_cfg_.budget_scale);
 
             // ── Multi-restart loop ──────────────────────────────────────────
             // Restart 0 uses the canonical out_dir/out_prefix.  Restarts 1+
@@ -6691,7 +6640,11 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                 bool  reaped{false}; ///< guards against double-waiting a pid
             };
             std::vector<RestartPid> par_pids;
-            auto par_wall_start = std::chrono::steady_clock::now();
+            using Clock = std::chrono::steady_clock;
+            const auto wall_start = Clock::now();
+            const auto elapsed = [](Clock::time_point start) {
+                return std::chrono::duration<double>(Clock::now() - start).count();
+            };
 
             // Reap one restart child. Each restart keeps its OWN full
             // per_job_timeout_s budget, measured from ITS OWN fork — identical
@@ -6704,12 +6657,14 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                     auto elapsed_s = static_cast<int>(
                         std::chrono::duration_cast<std::chrono::seconds>(
                             std::chrono::steady_clock::now() - rp.launch_t).count());
-                    int remaining = std::max(1,
-                        config.per_job_timeout_s - elapsed_s);
+                    int remaining = config.per_job_timeout_s <= 0 ? 0 :
+                        std::max(1, config.per_job_timeout_s - elapsed_s);
                     ri_ret = proc_guard_->wait_with_timeout(rp.pid, remaining);
                 }
                 rp.ret    = ri_ret;
                 rp.reaped = true;
+                attempts[rp.ri].exit = ri_ret;
+                attempts[rp.ri].launch_to_reap_s = elapsed(rp.launch_t);
             };
 
             // ── Sliding launch window (CPU-oversubscription fix) ─────────────
@@ -6720,6 +6675,7 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             size_t par_reap_cursor  = 0;
 
             for (int ri = 0; ri < n_restarts; ri++) {
+                const auto prep_start = Clock::now();
                 const std::string ri_dir    = (ri == 0) ? out_dir
                     : (out_dir + "/r" + std::to_string(ri));
                 const std::string ri_prefix = (ri == 0) ? out_prefix
@@ -7492,7 +7448,7 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                 // an independent replicate while the emitted config records the
                 // exact target-specific seed used by this run.
                 jf << ",\n    \"seed\": "
-                   << deterministic_ga_seed(entry.pdb_id, ri, protocol_cfg_.seed_base);
+                   << attempts[ri].seed;
                 jf << "\n  }";
                 // ThermodynamicEngine — disabled by default; enable via FLEXAIDDS_THERMO=1
                 if (protocol_cfg_.thermo_enabled) {
@@ -7770,6 +7726,7 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                 << "2>" << shell_quote(ri_dir + "/stderr.log") << " "
                 << ">" << shell_quote(ri_dir + "/stdout.log");
 
+            attempts[ri].preparation_s = elapsed(prep_start);
             if (parallel_restarts) {
                 // ── Parallel mode: fork inside a bounded launch window ────────
                 // Every parent-side artifact for this restart (dock_config.json,
@@ -7801,27 +7758,19 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                     reap_restart(par_pids[par_reap_cursor]);
                     ++par_reap_cursor;
                 }
+                const auto launch = Clock::now();
                 pid_t rp = proc_guard_->fork_exec(cmd.str());
-                par_pids.push_back({rp, ri, std::chrono::steady_clock::now()});
+                par_pids.push_back({rp, ri, launch});
                 if (rp < 0) {
                     std::cerr << "[PARALLEL-RESTART] " << entry.pdb_id
                               << " ri=" << ri << " fork_exec failed\n";
                 }
             } else {
-                // ── Sequential mode (original behaviour) ─────────────────────
-                bench::Timer dock_timer;
-                dock_timer.start();
-
-                int ri_ret = exec_dock(cmd.str(), config.per_job_timeout_s);
-
-                dock_timer.stop();
-                if (ri == 0) {
-                    ret = ri_ret;
-                    result.wall_time_s = dock_timer.elapsed_s();
-                } else {
-                    if (ri_ret != 0) ret = ri_ret;  // propagate any failure
-                    result.wall_time_s += dock_timer.elapsed_s();
-                }
+                const auto launch = Clock::now();
+                const int ri_ret = exec_dock(cmd.str(), config.per_job_timeout_s);
+                attempts[ri].launch_to_reap_s = elapsed(launch);
+                attempts[ri].exit = ri_ret;
+                if (ri_ret != 0) ret = ri_ret;
             }
 
             }  // end multi-restart loop (ri)
@@ -7846,12 +7795,9 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                 }
                 ret = fold_restart_return_codes(restart_rets, ret);
                 // Wall time = elapsed from first fork to last finish.
-                result.wall_time_s = std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - par_wall_start).count();
-                fprintf(stderr,
-                    "[PARALLEL-RESTART] %s: %d restarts completed in %.1fs wall\n",
-                    entry.pdb_id.c_str(), n_restarts, result.wall_time_s);
             }
+            // Identical parent-side interval for sequential and parallel runs.
+            result.wall_time_s = elapsed(wall_start);
         }  // end if (!skip)
 
         if (n_restarts > 1) {
@@ -7870,91 +7816,52 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         bool protocol_verified = true;
         bool protocol_mismatch = false;
         std::vector<DatasetThermoLog> restart_logs(n_restarts);
+        float best_cf = std::numeric_limits<float>::infinity();
         for (int ri = 0; ri < n_restarts; ++ri) {
             const auto& prefix = all_prefixes[ri];
+            const auto sub = fs::path(prefix).parent_path();
+            auto& attempt = attempts[ri];
             const auto heads = enumerate_emitted_cluster_heads(prefix);
             if (heads.empty()) complete_heads = false;
             for (const auto& head : heads) {
-                if (resume::has_coordinates(head.path)) ++n_poses;
+                if (resume::has_coordinates(head.path)) ++attempt.poses;
                 else complete_heads = false;
             }
+            n_poses += attempt.poses;
             auto& log = restart_logs[ri];
-            std::ifstream child_stdout(fs::path(prefix).parent_path() / "stdout.log");
-            for (std::string line; std::getline(child_stdout, line); ) log.consume(line);
-            if (!log.protocol_temperature) protocol_verified = false;
-            if (!log.protocol_matches(config.temperature, matrix_md5)) protocol_mismatch = true;
-        }
-        protocol_verified = protocol_verified && !protocol_mismatch;
-        const auto& thermo_log = restart_logs.front();
-        float best_cf = std::numeric_limits<float>::infinity();
-
-        // Parse stdout for n_chrom_snapshot, CF scores, and clash diagnostics
-        std::ifstream stdout_file(stdout_path);  // stdout_path declared above
-        long clashed_count = 0, total_evals = 0;
-        // -1 == the engine did not report a count. NOT zero, NOT derived.
-        long evals_actual_parsed = -1;
-        if (stdout_file.is_open()) {
-            std::string line;
-            while (std::getline(stdout_file, line)) {
-                // "n_chrom_snapshot=N" — total individuals evaluated
-                if (line.find("n_chrom_snapshot=") != std::string::npos) {
-                    auto pos = line.find('=');
-                    if (pos != std::string::npos) {
-                        try {
-                            long snap = std::stol(line.substr(pos+1));
-                            if (snap > 0 && snap <= std::numeric_limits<int>::max())
-                                selection_snapshot_count = std::max(selection_snapshot_count,
-                                                                    static_cast<int>(snap));
-                        } catch (...) {}
-                    }
+            std::ifstream child_stdout(sub / "stdout.log");
+            for (std::string line; std::getline(child_stdout, line); ) {
+                log.consume(line);
+                attempt.stdout_line(line);
+                if (ri != 0) continue;
+                const auto marker = line.find("n_chrom_snapshot=");
+                if (marker != std::string::npos) {
+                    const auto snap = DatasetThermoLog::numeric_field(line.substr(marker), "n_chrom_snapshot=");
+                    if (snap && *snap > 0 && *snap <= std::numeric_limits<int>::max())
+                        selection_snapshot_count = std::max(selection_snapshot_count, static_cast<int>(*snap));
                 }
-                // "[EVALS] evals_actual=N" — the true CF-evaluation count,
-                // emitted on the engine's normal exit path. Recorded verbatim
-                // and never derived: if this line is absent the field stays -1
-                // so a consumer can tell "not reported" from "zero".
-                if (line.find("evals_actual=") != std::string::npos) {
-                    auto pos = line.find("evals_actual=");
+                if (line.find("REMARK CF=") != std::string::npos || line.find("cf=") != std::string::npos) {
+                    auto pos = line.find("CF=");
+                    if (pos == std::string::npos) pos = line.find("cf=");
                     try {
-                        evals_actual_parsed =
-                            std::stol(line.substr(pos + std::strlen("evals_actual=")));
+                        const float cf = std::stof(line.substr(pos + 3));
+                        if (std::isfinite(cf)) best_cf = std::min(best_cf, cf);
                     } catch (...) {}
                 }
-                // "individuals clashed=N"
-                if (line.find("individuals clashed=") != std::string::npos) {
-                    auto pos = line.find("clashed=");
-                    if (pos != std::string::npos) {
-                        try { clashed_count = std::stol(line.substr(pos+8)); }
-                        catch (...) {}
-                    }
-                }
-                // "individuals skipped=N"
-                if (line.find("individuals skipped=") != std::string::npos) {
-                    auto pos = line.find("skipped=");
-                    if (pos != std::string::npos) {
-                        try {
-                            long skipped = std::stol(line.substr(pos+8));
-                            total_evals = std::max(total_evals, clashed_count + skipped);
-                        } catch (...) {}
-                    }
-                }
-                // Extract best contact-function score from pose remarks or GA trace lines.
-                if (line.find("REMARK CF=") != std::string::npos ||
-                    line.find("cf=") != std::string::npos) {
-                    auto pos = line.find("CF=");
-                    size_t value_offset = 3;
-                    if (pos == std::string::npos) {
-                        pos = line.find("cf=");
-                        value_offset = 3;
-                    }
-                    if (pos != std::string::npos) {
-                        try {
-                            const float cf = std::stof(line.substr(pos + value_offset));
-                            if (std::isfinite(cf)) best_cf = std::min(best_cf, cf);
-                        } catch (...) {}
-                    }
-                }
+            }
+            std::ifstream child_stderr(sub / "stderr.log");
+            for (std::string line; std::getline(child_stderr, line); ) attempt.stderr_line(line);
+            attempt.observed_seed = log.protocol_seed.value_or(0);
+            attempt.verified = child_stdout.eof() && child_stderr.eof() &&
+                attempt.matches_config((sub / "dock_config.json").string(), budget) &&
+                log.protocol_temperature && log.protocol_matches(config.temperature, matrix_md5, attempt.seed);
+            if (!attempt.verified) {
+                protocol_verified = false;
+                if (log.malformed || log.protocol_temperature) protocol_mismatch = true;
             }
         }
+        evidence::summarize(result, attempts, budget, protocol_cfg_.no_sec);
+        const auto& thermo_log = restart_logs.front();
 
         // ── Parse [NATIVE_CF] from stderr.log ────────────────────────────────
         // Line format (emitted by native_score.cpp):
@@ -7981,77 +7888,8 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             }
         }
 
-        // ── Clash diagnostics ────────────────────────────────────────────────
-        if (total_evals <= 0 && config.ga_population > 0 && config.ga_generations > 0) {
-            total_evals = static_cast<long>(config.ga_population) *
-                          static_cast<long>(config.ga_generations);
-        }
-        result.individuals_clashed = clashed_count;
-        result.individuals_total   = total_evals;
-        // evals_actual is a PER-TARGET total, so it must span every engine
-        // process the target ran, not just the one whose stdout we parsed above.
-        // MEASURED 2026-09-18 on 1G9V at pop 1000 / gen 2000 / restarts 5: the
-        // top-level process reported 3,524,539 while r1..r4 reported 3,515,610 /
-        // 3,502,372 / 3,522,625 / 3,522,621 — so reading one log understates the
-        // target's search effort by ~5x. Summed, the target consumed 17,587,767.
-        //
-        // CORRECTION 2026-09-19 — an earlier version of this comment (and of the
-        // PR that landed it) said the derivation "UNDERCOUNTS by 1.76x", from
-        // 17,587,767 against a nominal 10,000,000 = ga_population x generations x
-        // restarts. That was the WRONG DENOMINATOR. The engine SCALES population
-        // by ligand flexibility before running: [EVAL-SCALE] reports
-        // pop_base=1000 pop_effective=1750 for 1G9V (n_flex_bonds=7), so 1000 was
-        // never the population that ran. Against pop_effective the derivation is
-        // accurate, measured on two independent campaign targets:
-        //     1GM8  n_flex=5  pop_eff 1250  measured 12,556,460  ratio 1.005
-        //     1G9V  n_flex=7  pop_eff 1750  measured 17,528,846  ratio 1.002
-        // and the "1.76x" was almost exactly 1750/1000.
-        //
-        // The counter is still the right instrument, for reasons that do NOT
-        // depend on that retracted claim: (a) the generation loop can exit early
-        // on an operator STOP file without marking the restart short, so any
-        // derivation is unfalsifiable from stored data; (b) individuals_total
-        // reached no CSV writer at all; and (c) pop_effective appears in no
-        // receipt field, so a reader cannot reconstruct the right denominator
-        // from the stored artifacts even knowing the rule.
-        //
-        // FAIL-CLOSED IS PRESERVED: the sum starts from the parsed top-level
-        // value and only adds restart logs that actually carry a count. If NO
-        // process reported one, the field stays -1 rather than becoming 0.
-        if (evals_actual_parsed >= 0) {
-            try {
-                for (const auto& d : fs::directory_iterator(out_dir)) {
-                    if (!d.is_directory()) continue;
-                    const std::string rn = d.path().filename().string();
-                    if (rn.size() < 2 || rn[0] != 'r') continue;
-                    if (!std::all_of(rn.begin() + 1, rn.end(),
-                                     [](unsigned char c){ return std::isdigit(c); })) continue;
-                    std::ifstream rf(d.path().string() + "/stdout.log");
-                    if (!rf.is_open()) continue;
-                    std::string rl;
-                    while (std::getline(rf, rl)) {
-                        auto rp = rl.find("evals_actual=");
-                        if (rp == std::string::npos) continue;
-                        try {
-                            evals_actual_parsed +=
-                                std::stol(rl.substr(rp + std::strlen("evals_actual=")));
-                        } catch (...) {}
-                    }
-                }
-            } catch (...) {}   // restart logs are best-effort; the top-level count stands
-        }
-        // Deliberately assigned from the PARSED value only. The
-        // pop x generations fallback above rewrites total_evals; it must
-        // never reach this field, which exists precisely to be absent
-        // when the engine did not witness the search effort.
-        result.evals_actual        = evals_actual_parsed;
-        if (total_evals > 0) {
-            result.clash_rate = std::min(1.0f,
-                static_cast<float>(clashed_count) / static_cast<float>(total_evals));
-        }
-        // "Stuck" means the run exited without any saved pose/snapshot; do not
-        // reject a completed run solely because FlexAID's cumulative clash counter
-        // exceeds the saved-snapshot count.
+        // A snapshot count describes the search pool only. The checked
+        // eval_chromosome counter is the denominator for clash diagnostics.
         result.stuck = (n_poses == 0 && result.clash_rate > 0.95f && thermo_log.have_free_energy && thermo_log.free_energy > 0.0);
         if (result.stuck) {
             std::cerr << "  [STUCK] " << entry.pdb_id
@@ -8620,6 +8458,7 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         result.native_pose_seeded = false;
         result.native_pose_seed_fraction = 0.0f;
         result.protocol_claim_eligible = docking_completed && protocol_verified &&
+            result.ga_budget_verified && result.evals_actual >= 0 &&
             (config.mode == BenchmarkMode::AUTONOMOUS ||
              config.mode == BenchmarkMode::DEFINED_CLEFT_REDOCK) && !result.seed_echo;
         result.success_rmsd = false;
@@ -8760,7 +8599,8 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                 }
             }
             if (result.elected_restart >= 0 && result.elected_restart < n_restarts) {
-                apply_restart_thermo(result, restart_logs[result.elected_restart], result.elected_restart,
+                const int ri = result.elected_restart;
+                apply_restart_thermo(result, restart_logs[ri], ri, attempts[ri].seed,
                                      config.temperature, entry.conc_M);
             }
             const std::string elect_dst = out_dir + "/elected_pose.pdb";
@@ -9273,12 +9113,19 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             }
         }
 
+        if (!skip) {
+            const auto records = evidence::attempts_csv(attempts, budget, protocol_cfg_.eval_scale_dihedral,
+                                                        protocol_cfg_.budget_scale);
+            result.evidence_write_failed =
+                !flexaids::publish_run_artifact(out_dir + "/attempts.csv", records);
+        }
+
         // Publication gate: official PoseBusters and ligand tENCoM/Eigen must
         // all have consumed the exact elected pose represented by pose_sha256.
         // Per-complex flag only. STRICT n/85 (numerator ∩ frozen Astex-85
         // manifest) is aggregated in scripts/aggregate_claim_metrics.py.
         result.claim_ready =
-            result.success_pb &&
+            !result.evidence_write_failed && result.success_pb &&
             result.protocol_claim_eligible &&
             result.score_pose_consistent &&
             std::isfinite(result.score_pose_delta) &&
@@ -9367,8 +9214,8 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                    << (result.claim_ready ? "true" : "false") << "\n"
                    << "}\n";
             }
-            result.evidence_write_failed = !vp ||
-                !flexaids::publish_run_artifact(out_dir + "/validator_provenance.json", vp.str());
+            if (!vp || !flexaids::publish_run_artifact(out_dir + "/validator_provenance.json", vp.str()))
+                result.evidence_write_failed = true;
         } catch (...) {
             result.evidence_write_failed = true;
         }

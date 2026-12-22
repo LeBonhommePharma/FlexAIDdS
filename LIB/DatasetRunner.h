@@ -215,6 +215,7 @@ struct DockingResult {
     double thermo_temperature_K{0.0};
     int thermo_sample_count{0};
     int thermo_restart{-1};
+    int thermo_seed{0};  // verified engine seed of the elected restart
     int   num_poses{0};               // number of binding modes found
     // Runtime completion is independent of RMSD/PB success. -1 includes not
     // started or a timeout; the retained child log distinguishes those causes.
@@ -310,17 +311,17 @@ struct DockingResult {
     float       dsvib_dS_kcal_mol_K{std::numeric_limits<float>::quiet_NaN()};
     float       dsvib_minus_T_dS_kcal_mol{std::numeric_limits<float>::quiet_NaN()};
     // Clash diagnostics (populated from stdout parsing)
-    long  individuals_clashed{0};     // total clashing evaluations
-    long  individuals_total{0};       // total evaluations (across all generations)
-    // evals_actual — the SEARCH-EFFORT WITNESS, counted inside eval_chromosome()
-    // and read from the engine's "[EVALS] evals_actual=N" line. FAIL-CLOSED BY
-    // CONSTRUCTION: -1 means the engine did not report one, and that is NOT the
-    // same as zero and must never be replaced by a derivation. individuals_total
-    // above is the legacy field and is NOT this: it is populated from
-    // n_chrom_snapshot (the deduplicated snapshot pool, orders of magnitude
-    // below the true count) or, failing that, from population x generations —
-    // a derivation the engine can invalidate by exiting the generation loop
-    // early on an operator STOP file without marking the restart short.
+    long  individuals_clashed{-1};
+    long  individuals_total{-1};
+    // One [EVALS] record per verified, successful child. Missing and
+    // ambiguous witnesses leave the complete total unknown (-1).
+    int   restarts_expected{0};
+    int   evals_covered{0};
+    long  evals_subtotal{0};
+    int   population_effective{0};
+    int   generations_effective{0};
+    double high_dof_scale{1.0};
+    bool  ga_budget_verified{false};
     long  evals_actual{-1};
     float clash_rate{0.0f};           // clashed / total — high (>0.95) = stuck GA
     bool  stuck{false};               // true when clash_rate > 0.95 and F > 0
@@ -490,14 +491,8 @@ enum class BenchmarkMode {
 };
 
 struct DockingConfig {
-    // GA parameters — canonical benchmark spec (publication benchmarks):
-    //   P6: base 2000 generations × 1000 chromosomes, scaled per-target by
-    //   ceil(n_genes/4) in DatasetRunner (so a rigid 4-gene ligand gets 2000 gens
-    //   and a 12-gene flexible ligand gets 6000) → search budget tracks DoF.
-    //   Was 500 (v22) — quadrupled to give the false-minimum-prone targets enough
-    //   generations to escape the deepest VCT well via the diversity machinery.
-    //   (BENCHMARKING_PLAN.md retired from this slim publication tree; spec lives in
-    //    scripts/validate_benchmark_results.py thresholds + paper methods.)
+    // Base settings. The claim protocol scales population by ligand DoF
+    // and holds generations fixed. attempts.csv records both effective axes.
     int    ga_generations{2000};
     int    ga_population{1000};
     float  grid_spacing{0.375f};      // Å — 0.5 for coarse pass, 0.375 for full

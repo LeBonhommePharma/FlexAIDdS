@@ -2,6 +2,7 @@
 #pragma once
 
 #include "DatasetRunner.h"
+#include "DatasetRunEvidence.h"
 #include "PoseBust/PdbCoords.h"
 #include "RunReceipt.h"
 #include "flexed_receptor.h"
@@ -99,7 +100,7 @@ using SeedFunction = int (*)(const std::string&, int, std::uint64_t);
 inline std::string observation_manifest(const std::vector<DatasetEntry>& entries,
                                         const DockingConfig& cfg,
                                         const flexaids::RunReceiptInput& receipt,
-                                        SeedFunction seed) {
+                                        SeedFunction seed, const std::vector<evidence::Budget>& budgets) {
     std::set<std::string> files;
     std::ostringstream out;
     out << std::setprecision(std::numeric_limits<double>::max_digits10)
@@ -130,6 +131,9 @@ inline std::string observation_manifest(const std::vector<DatasetEntry>& entries
             throw std::invalid_argument("Invalid or duplicate observation ID " + e.pdb_id);
         if (!std::isfinite(e.conc_M) || e.conc_M < 0)
             throw std::invalid_argument("Invalid concentration for " + e.pdb_id);
+        const auto& budget = budgets.at(i);
+        out << "budget " << budget.dihedrals << ' ' << budget.ring_dof << ' '
+            << budget.high_dof_scale << ' ' << budget.population << ' ' << budget.generations << ' ';
         out << e.pdb_id << ' ' << std::quoted(e.source) << ' ' << e.conc_M << ' '
             << e.experimental_affinity << ' ' << e.experimental_dH << ' ' << e.experimental_TdS;
         for (const auto* file : {&e.receptor_path, &e.ligand_path, &e.rmsd_reference_path,
@@ -153,7 +157,8 @@ inline std::string checkpoint(const fs::path& dir, const std::string& id,
     std::ostringstream out;
     out << "dataset-completed-v1 " << id << ' ' << run_hash << ' '
         << std::setprecision(std::numeric_limits<double>::max_digits10) << wall << '\n';
-    std::vector<std::string> files{(dir / "result.csv").string(), (dir / "elected_pose.pdb").string()};
+    std::vector<std::string> files{(dir / "result.csv").string(), (dir / "elected_pose.pdb").string(),
+                                    (dir / "attempts.csv").string()};
     for (const auto& prefix : prefixes(dir, id, attempts)) {
         const auto sub = fs::path(prefix).parent_path();
         if (fs::is_symlink(sub)) incompatible(sub);
@@ -183,13 +188,14 @@ struct Run {
 };
 
 inline Run prepare(const std::vector<DatasetEntry>& entries, const DockingConfig& cfg,
-                   flexaids::RunReceiptInput& receipt, SeedFunction seed) {
+                   flexaids::RunReceiptInput& receipt, SeedFunction seed,
+                   const std::vector<evidence::Budget>& budgets) {
     const fs::path base(cfg.output_dir);
     const auto receipt_file = base / "RUN_RECEIPT.json";
     const auto manifest_file = base / "observation_manifest.txt";
     const auto codes_file = base / "executed_codes.txt";
     const bool prior = fs::exists(receipt_file);
-    const auto manifest = observation_manifest(entries, cfg, receipt, seed);
+    const auto manifest = observation_manifest(entries, cfg, receipt, seed, budgets);
     std::string codes;
     for (const auto& code : receipt.executed_codes) codes += code + "\n";
     if (receipt.binary_sha256.size() != 64 || receipt.runner_sha256.size() != 64 ||

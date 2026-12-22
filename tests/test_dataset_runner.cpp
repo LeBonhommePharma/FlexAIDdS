@@ -24,6 +24,7 @@
 #include "predicted_dg_contract.h"
 #include "rmsd_crosscheck_engine.h"   // engine calc_Hungarian_RMSD, for the cross-check
 #undef private
+#include "DatasetRunEvidence.h"
 #include "generated/dataset_codes.inc"  // declared source records for the generated rosters
 #include <algorithm>
 #include <cctype>
@@ -126,7 +127,7 @@ TEST(DatasetThermoLog, FullRecordKeepsItsOwnStageAndPopulation) {
     parsed.consume("F-like proxy F~ = -10");
     parsed.consume("Mean CF proxy <CF> = -10");
     parsed.consume("S-like diagnostic = 0");
-    parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc");
+    parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc seed=17");
     parsed.consume("[ENSEMBLE] stage=post_rescore temperature_K=300 n=2 F=-0.413227870827542 "
                    "mean=0 S=0.001377426236091807 log_Z=0.6931471805599453 claim_validity=proxy_only");
     parsed.consume("Mean CF = -12");
@@ -137,11 +138,13 @@ TEST(DatasetThermoLog, FullRecordKeepsItsOwnStageAndPopulation) {
 
     DockingResult result;
     result.matrix_md5 = "9dc93717dfed0698006d88dd6a9627bc";
-    apply_restart_thermo(result, parsed, 2, 300, 1);
+    apply_restart_thermo(result, parsed, 2, 17, 300, 1);
     ASSERT_TRUE(result.has_free_energy);
     EXPECT_FALSE(result.cf_fallback);
     EXPECT_EQ(result.thermo_stage, "post_rescore");
     EXPECT_EQ(result.thermo_restart, 2);
+    EXPECT_EQ(result.thermo_seed, 17);
+    EXPECT_FALSE(parsed.protocol_matches(300, result.matrix_md5, 18));
     EXPECT_EQ(result.thermo_sample_count, 2);
     EXPECT_EQ(result.thermo_temperature_K, 300.0);
     EXPECT_NEAR(result.predicted_dG, -0.41322787, 1e-7);
@@ -155,8 +158,8 @@ TEST(DatasetThermoLog, FullRecordKeepsItsOwnStageAndPopulation) {
     EXPECT_DOUBLE_EQ(result.ensemble_log_Z, 0.0);
     EXPECT_FALSE(parsed.registered_at(300, 1e-6));
     EXPECT_FALSE(parsed.registered_at(298, 1));
-    EXPECT_FALSE(parsed.protocol_matches(298, result.matrix_md5));
-    EXPECT_FALSE(parsed.protocol_matches(300, std::string(32, 'a')));
+    EXPECT_FALSE(parsed.protocol_matches(298, result.matrix_md5, 17));
+    EXPECT_FALSE(parsed.protocol_matches(300, std::string(32, 'a'), 17));
 }
 
 TEST(DatasetThermoLog, SearchEntropyCannotCompleteTheEnsembleOrFabricateLogZ) {
@@ -167,7 +170,7 @@ TEST(DatasetThermoLog, SearchEntropyCannotCompleteTheEnsembleOrFabricateLogZ) {
     parsed.consume("Shannon conf entropy = 4.5 nats");
     DockingResult result;
     result.best_score = -5.0f;
-    apply_restart_thermo(result, parsed, 0, 300, 1);
+    apply_restart_thermo(result, parsed, 0, 17, 300, 1);
     EXPECT_TRUE(result.has_search_entropy_proxy);
     EXPECT_FLOAT_EQ(result.search_entropy_proxy, 2.0f);
     EXPECT_FALSE(result.has_free_energy);
@@ -185,7 +188,7 @@ TEST(DatasetThermoLog, NamedFallbackIsIndependentOfLogZAndPreservesZero) {
         parsed.consume(std::string("[GRAND] A: log_Z=2.5 p_bind=1 dG=") + value);
         DockingResult result;
         result.best_score = -5;
-        apply_restart_thermo(result, parsed, 0, 300, 1);
+        apply_restart_thermo(result, parsed, 0, 17, 300, 1);
         EXPECT_TRUE(result.cf_fallback);
         EXPECT_FLOAT_EQ(result.predicted_dG, std::stof(value));
         EXPECT_FALSE(result.has_ensemble_log_Z);
@@ -205,12 +208,12 @@ TEST(DatasetThermoLog, PartialNonfiniteAmbiguousOrMismatchedRecordsFailClosed) {
         parsed.consume("F-like proxy F~ = -10");
         parsed.consume("Mean CF proxy <CF> = -10");
         parsed.consume("S-like diagnostic = 0");
-        parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc");
+        parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc seed=17");
         parsed.consume(std::string("[ENSEMBLE] stage=post_rescore ") + fields +
                        " claim_validity=proxy_only");
         DockingResult result;
         result.matrix_md5 = "9dc93717dfed0698006d88dd6a9627bc";
-        apply_restart_thermo(result, parsed, 0, 300, 1);
+        apply_restart_thermo(result, parsed, 0, 17, 300, 1);
         EXPECT_FALSE(result.has_free_energy) << fields;
         EXPECT_FALSE(result.has_ensemble_log_Z);
     }
@@ -220,12 +223,12 @@ TEST(DatasetThermoLog, UnverifiedOrForeignRegistrationIsUnavailable) {
     for (const auto ligand : {"ga-ligand", "other"}) {
         DatasetThermoLog parsed;
         if (std::string(ligand) == "other")
-            parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc");
+            parsed.consume("[RUN_PROTOCOL] temperature_K=300 matrix_md5=9dc93717dfed0698006d88dd6a9627bc seed=17");
         parsed.consume(std::string("[GRAND] log_Z=1 ligand=") + ligand +
                        " n_modes=1 conc=1 temperature_K=300");
         DockingResult result;
         result.matrix_md5 = "9dc93717dfed0698006d88dd6a9627bc";
-        apply_restart_thermo(result, parsed, 0, 300, 1);
+        apply_restart_thermo(result, parsed, 0, 17, 300, 1);
         EXPECT_FALSE(result.has_ensemble_log_Z);
     }
 }
@@ -2630,6 +2633,65 @@ TEST(OnlyCodesSplit, CaseIsFoldedAndDuplicatesCollapse)
     EXPECT_EQ(*got.begin(), "1HNN");
 }
 
+TEST(RunEffort, EffectivePopulationIncludesTheSeparateHighDofMultiplier) {
+    for (auto [dihedrals, expected] : {std::pair{9, 2250}, {10, 5000}, {12, 6857}}) {
+        const auto budget = evidence::budget(1000, 2000, dihedrals, 0, 1, true);
+        EXPECT_EQ(budget.population, expected);
+        EXPECT_EQ(budget.generations, 2000);
+    }
+    EXPECT_EQ(evidence::budget(1000, 2000, 10, 0, -1, true).population, 2000);
+    EXPECT_EQ(evidence::budget(1000, 2000, 10, 0, -1, false).population, 1000);
+    EXPECT_EQ(evidence::budget(1000, 2000, 10, 0, 0, false).generations, 8000);
+    EXPECT_THROW(evidence::budget(std::numeric_limits<int>::max(), 2000, 10, 0, 1, true),
+                 std::overflow_error);
+}
+
+TEST(RunEffort, RequiresOneFiniteIntegralWitnessFromEverySuccessfulAttempt) {
+    const auto budget = evidence::budget(100, 10, 0, 0, 1, true);
+    evidence::Attempt first;
+    first.exit = 0;
+    first.verified = true;
+    first.stdout_line("[EVALS] evals_actual=1000");
+    first.stderr_line("[GA-STOP] reason=max_generations completed_generations=10 "
+                      "max_generations=10 population=100 NO_SEC=1");
+    EXPECT_TRUE(first.matches_stop(budget, true));
+    EXPECT_FALSE(first.matches_stop(budget, false));
+    DockingResult result;
+    for (const auto* invalid : {"", "-1", "14.5", "nan", "4 trailing",
+                                 "9223372036854775808", "02 evals_actual=99"}) {
+        evidence::Attempt bad;
+        bad.verified = true;
+        bad.exit = 0;
+        bad.stdout_line(std::string("[EVALS] evals_actual=") + invalid);
+        evidence::summarize(result, {first, bad}, budget, true);
+        EXPECT_EQ(result.evals_actual, -1) << invalid;
+        EXPECT_EQ(result.evals_covered, 1);
+        EXPECT_EQ(result.evals_subtotal, 1000);
+        EXPECT_FALSE(result.ga_budget_verified);
+    }
+    evidence::Attempt other = first;
+    other.evaluations = 0;
+    evidence::summarize(result, {first, other}, budget, true);
+    EXPECT_EQ(result.evals_actual, 1000);
+    EXPECT_EQ(result.evals_covered, 2);
+    other.evaluations = std::numeric_limits<long>::max();
+    evidence::summarize(result, {first, other}, budget, true);
+    EXPECT_EQ(result.evals_actual, -1);
+    EXPECT_EQ(result.evals_subtotal, -1);
+    other.exit = 7;
+    evidence::summarize(result, {first, other}, budget, true);
+    EXPECT_EQ(result.evals_actual, -1);
+    EXPECT_EQ(result.evals_subtotal, 1000);
+    other = first;
+    other.verified = false;
+    evidence::summarize(result, {other, first}, budget, true);
+    EXPECT_EQ(result.evals_actual, -1);
+    EXPECT_EQ(result.evals_subtotal, 1000);
+    first.stderr_line("[GA-STOP] reason=max_generations completed_generations=10 "
+                      "max_generations=10 population=100 NO_SEC=1");
+    EXPECT_FALSE(first.matches_stop(budget, true));
+}
+
 #ifndef _WIN32
 namespace {
 // A synthetic child exercises the real runner, including fork/exec, pooling,
@@ -2690,7 +2752,9 @@ dir=$(dirname "$prefix")
 echo run >> "$FLEXAIDDS_DATA_DIR/launches"
 temperature=300
 [ "$DATASET_TEST_CASE" != mismatch ] || temperature=310
-echo "[RUN_PROTOCOL] temperature_K=$temperature matrix_md5=21b72c0b7adc5c7b4a50ffcb90d92dd6"
+seed=$(sed -n 's/.*"seed": \([0-9]*\).*/\1/p' "$dir/dock_config.json")
+[ "$DATASET_TEST_CASE" != wrongseed ] || seed=0
+echo "[RUN_PROTOCOL] temperature_K=$temperature matrix_md5=21b72c0b7adc5c7b4a50ffcb90d92dd6 seed=$seed"
 case "$prefix" in
   */r1/*) count=900; cf=-12; z=0; entropy=1 ;;
   *) count=1000; cf=-5; z=5; entropy=2 ;;
@@ -2742,7 +2806,7 @@ exit 0
 };
 
 TEST_F(DatasetRunnerEvidence, EmittedHeadsAloneDeterminePoseCount) {
-    for (const auto* name : {"normal", "nosnapshot", "dual", "empty", "malformed", "failed", "mismatch"}) {
+    for (const auto* name : {"normal", "nosnapshot", "dual", "empty", "malformed", "failed", "mismatch", "wrongseed"}) {
         SCOPED_TRACE(name);
         env("DATASET_TEST_CASE", name);
         config.output_dir = (base / name).string();
@@ -2751,7 +2815,7 @@ TEST_F(DatasetRunnerEvidence, EmittedHeadsAloneDeterminePoseCount) {
         const auto& result = report.results.front();
         const std::string scenario(name);
         const bool emitted = scenario != "empty" && scenario != "malformed";
-        const bool complete = emitted && scenario != "failed" && scenario != "mismatch";
+        const bool complete = emitted && scenario != "failed" && scenario != "mismatch" && scenario != "wrongseed";
         EXPECT_EQ(result.num_poses, emitted ? 1 : 0);
         EXPECT_EQ(result.docking_completed, complete);
         EXPECT_EQ(benchmark_runtime_exit_code(report), complete ? 0 : 2);
@@ -2794,7 +2858,7 @@ TEST_F(DatasetRunnerEvidence, ResumeBindsAllInputsAndPreservesAnInaccurateObserv
 TEST_F(DatasetRunnerEvidence, RejectsForeignRowsAndChangedArtifactsBeforeAnyWrite) {
     ASSERT_EQ(benchmark_runtime_exit_code(execute()), 0);
     const auto receipt = read(out / "RUN_RECEIPT.json");
-    for (const auto* artifact : {"TEST/result.csv", "TEST/TEST_0.pdb", "TEST/stdout.log",
+    for (const auto* artifact : {"TEST/attempts.csv", "TEST/result.csv", "TEST/TEST_0.pdb", "TEST/stdout.log",
                                  "TEST/dock_config.json", "executed_codes.txt", "observation_manifest.txt"}) {
         SCOPED_TRACE(artifact);
         const auto path = out / artifact;
@@ -2834,6 +2898,42 @@ TEST_F(DatasetRunnerEvidence, BlockedCsvCannotCertifyCompletionOrResume) {
     env("DATASET_TEST_CASE", "normal");
     EXPECT_EQ(benchmark_runtime_exit_code(execute()), 0);
     EXPECT_EQ(read(base / "launches"), "run\nrun\n");
+}
+
+TEST_F(DatasetRunnerEvidence, ExactRestartCoverageAndReplayIgnoreAnUnrelatedDirectory) {
+    env("FLEXAIDDS_RESTARTS", "2");
+    for (const auto* name : {"normal", "missing", "duplicate", "parallel"}) {
+        SCOPED_TRACE(name);
+        const std::string scenario(name);
+        env("DATASET_TEST_CASE", name);
+        env("FLEXAIDDS_PARALLEL_RESTARTS", scenario == "parallel" ? "1" : "0");
+        config.output_dir = (base / name).string();
+        const auto dir = base / name / "TEST";
+        const auto fresh = execute();
+        ASSERT_EQ(benchmark_runtime_exit_code(fresh), 0);
+        const auto& result = fresh.results.front();
+        const bool complete = scenario == "normal" || scenario == "parallel";
+        EXPECT_EQ(result.restarts_expected, 2);
+        EXPECT_EQ(result.evals_actual, complete ? 1900 : -1);
+        EXPECT_EQ(result.evals_subtotal, complete ? 1900 : 1000);
+        EXPECT_EQ(result.evals_covered, complete ? 2 : 1);
+        EXPECT_TRUE(result.ga_budget_verified);
+        EXPECT_EQ(result.protocol_claim_eligible, complete);
+        EXPECT_GT(result.thermo_seed, 0);
+        const auto records = read(dir / "attempts.csv");
+        EXPECT_NE(records.find("1," + std::to_string(result.thermo_seed) + "," +
+                               std::to_string(result.thermo_seed) + ",1,0,1,"), std::string::npos);
+        const auto launches = read(base / "launches");
+        fs::create_directories(dir / "r9");
+        std::ofstream(dir / "r9/stdout.log") << "[EVALS] evals_actual=100000\n";
+        const auto replay = execute();
+        ASSERT_EQ(benchmark_runtime_exit_code(replay), 0);
+        EXPECT_EQ(replay.results.front().evals_actual, result.evals_actual);
+        EXPECT_EQ(replay.results.front().evals_covered, result.evals_covered);
+        EXPECT_EQ(replay.results.front().thermo_seed, result.thermo_seed);
+        EXPECT_EQ(read(dir / "attempts.csv"), records);
+        EXPECT_EQ(read(base / "launches"), launches);
+    }
 }
 
 TEST_F(DatasetRunnerEvidence, GrandPartitionFollowsTheElectedRestartOrRemainsUnavailable) {

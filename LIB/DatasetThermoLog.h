@@ -30,6 +30,7 @@ struct DatasetThermoLog {
     std::optional<double> search_entropy;
     std::optional<double> fallback_dG;
     std::optional<double> protocol_temperature;
+    std::optional<int> protocol_seed;
     std::string matrix_md5;
     bool malformed = false;
     // The optional diagnostic engine also belongs to the selected restart.
@@ -64,11 +65,11 @@ struct DatasetThermoLog {
         return number(field(line, tag));
     }
 
-    bool protocol_matches(double temperature, const std::string& md5) const {
+    bool protocol_matches(double temperature, const std::string& md5, int seed) const {
         // Older engines lack the protocol witness. An explicit mismatch or
         // malformed witness is never allowed to masquerade as a legacy log.
         return !malformed && (!protocol_temperature ||
-            (*protocol_temperature == temperature && !md5.empty() && matrix_md5 == md5));
+            (*protocol_temperature == temperature && protocol_seed == seed && !md5.empty() && matrix_md5 == md5));
     }
 
     bool registered_at(double temperature, double concentration) const {
@@ -117,12 +118,15 @@ struct DatasetThermoLog {
         } else if (text.starts_with("[RUN_PROTOCOL] ")) {
             const auto t = numeric_field(text, "temperature_K=");
             const auto md5 = field(text, "matrix_md5=");
+            const auto seed = numeric_field(text, "seed=");
             if (protocol_temperature || !t || *t <= 0 || md5.size() != 32 ||
+                !seed || *seed < 1 || *seed > std::numeric_limits<int>::max() || std::trunc(*seed) != *seed ||
                 !std::all_of(md5.begin(), md5.end(), [](unsigned char c) { return std::isxdigit(c); })) {
                 malformed = true;
                 return;
             }
             protocol_temperature = t;
+            protocol_seed = static_cast<int>(*seed);
             matrix_md5 = md5;
         } else if (text.starts_with("[GRAND] log_Z=")) {
             const auto z = numeric_field(text, "log_Z=");
@@ -191,7 +195,7 @@ struct DockingResult;
 
 // Assign all ensemble and search diagnostics from the same elected restart.
 void apply_restart_thermo(DockingResult& result, const DatasetThermoLog& log,
-                          int restart, double temperature, double concentration);
+                          int restart, int seed, double temperature, double concentration);
 
 }  // namespace dataset
 
