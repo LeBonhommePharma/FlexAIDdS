@@ -68,6 +68,8 @@ struct RunReceiptInput {
     std::string dataset_source_provenance;     ///< ROSTER_CSV|DEFINITION_YAML|EXTRACTED_FROM_CODE
     std::string dataset_source_primary;        ///< primary-source DOI, or UNVERIFIED
 
+    // Exact input digests, settings and per-restart seeds for checkpoint reuse.
+    std::string observation_manifest_sha256;
     ProtocolConfig protocol;
 };
 
@@ -81,6 +83,10 @@ inline constexpr int kRunReceiptSchemaVersion = 2;
 
 /// Build a JSON object string (pretty-printed, trailing newline not included).
 [[nodiscard]] std::string build_run_receipt_json(const RunReceiptInput& in);
+
+/// Commit a complete evidence file by same-directory rename. A failed write
+/// leaves the destination intact and returns false.
+[[nodiscard]] bool publish_run_artifact(const std::string& path, const std::string& body);
 
 /// Write RUN_RECEIPT.json (and optional legacy provenance.json) under output_dir.
 /// Returns true if RUN_RECEIPT.json was written successfully.

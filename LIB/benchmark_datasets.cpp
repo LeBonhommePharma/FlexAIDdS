@@ -1046,7 +1046,7 @@ static startup_diag::RunDiagnosis diagnose_and_publish(
     return run;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     if (argc < 2) {
         print_usage(argv[0]);
         return 1;
@@ -1363,11 +1363,13 @@ int main(int argc, char** argv) {
             std::cout << "  Running: " << name << "\n";
             std::cout << "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n";
 
-            auto report = run_single_benchmark(name, runner, config, prepare_only, list_codes_only, only_codes);
+            auto dataset_config = config;
+            dataset_config.output_dir = (fs::path(config.output_dir) / name).string();
+            auto report = run_single_benchmark(name, runner, dataset_config, prepare_only, list_codes_only, only_codes);
             const bool no_docking = prepare_only || list_codes_only;
             const int legacy_rc =
                 dataset::benchmark_runtime_exit_code(report, no_docking);
-            const auto diag = diagnose_and_publish(report, config, name, no_docking);
+            const auto diag = diagnose_and_publish(report, dataset_config, name, no_docking);
             if (legacy_rc != 0) {
                 // Worst ACROSS benchmarks is chosen by diagnostic urgency, not
                 // by numeric code: 30 (result_count_mismatch) is a larger
@@ -1460,6 +1462,9 @@ int main(int argc, char** argv) {
         }
     }
     return runtime_exit_code;
+} catch (const std::exception& ex) {
+    std::cerr << "ERROR: " << ex.what() << '\n';
+    return 2;
 }
 
 #endif  // FLEXAIDS_BENCHMARK_DATASETS_CLASSIFIER_ONLY

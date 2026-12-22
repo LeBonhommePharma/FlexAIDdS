@@ -6,6 +6,11 @@
 #include "RunReceipt.h"
 
 #include <chrono>
+#include <cerrno>
+#include <cstdio>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -100,9 +105,39 @@ std::string build_run_receipt_json(const RunReceiptInput& in) {
     if (!in.executed_codes.empty()) o << "\n  ";
     o << "],\n";
     // Embed ProtocolConfig snapshot as a nested object (already JSON object text).
+    if (!in.observation_manifest_sha256.empty()) {
+        o << "  \"observation_manifest_sha256\": \"" << json_escape(in.observation_manifest_sha256) << "\",\n";
+    }
     o << "  \"protocol_config\": " << in.protocol.to_json() << "\n";
     o << "}";
     return o.str();
+}
+
+bool publish_run_artifact(const std::string& path, const std::string& body) {
+    std::string temp = path + ".tmp.XXXXXX";
+#ifndef _WIN32
+    const int fd = ::mkstemp(temp.data());
+    if (fd < 0) return false;
+    size_t written = 0;
+    while (written < body.size()) {
+        const auto n = ::write(fd, body.data() + written, body.size() - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        written += static_cast<size_t>(n);
+    }
+    bool ok = written == body.size() && ::fsync(fd) == 0;
+    if (::close(fd) != 0) ok = false;
+#else
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << body;
+    out.close();
+    bool ok = out.good();
+#endif
+    std::error_code ec;
+    if (ok) fs::rename(temp, path, ec);
+    if (ok && !ec) return true;
+    fs::remove(temp, ec);
+    return false;
 }
 
 bool write_run_receipt(const std::string& output_dir,
@@ -111,35 +146,26 @@ bool write_run_receipt(const std::string& output_dir,
     std::error_code ec;
     fs::create_directories(output_dir, ec);
 
-    const std::string body = build_run_receipt_json(in);
-    const std::string receipt_path = output_dir + "/RUN_RECEIPT.json";
-    {
-        std::ofstream out(receipt_path);
-        if (!out.is_open()) return false;
-        out << body << "\n";
-    }
-
+    if (ec) return false;
     if (also_write_provenance_json) {
         // Legacy slim provenance.json — keep keys that older tools expect.
-        const std::string prov_path = output_dir + "/provenance.json";
-        std::ofstream pj(prov_path);
-        if (pj.is_open()) {
-            pj << "{\n"
-               << "  \"dataset\": \"" << json_escape(in.dataset) << "\",\n"
-               << "  \"matrix_path\": \"" << json_escape(in.matrix_path) << "\",\n"
-               << "  \"matrix_md5\": \"" << json_escape(in.matrix_md5) << "\",\n"
-               << "  \"matrix_sha256\": \"" << json_escape(in.matrix_sha256) << "\",\n"
-               << "  \"binary_path\": \"" << json_escape(in.binary_path) << "\",\n"
-               << "  \"binary_sha256\": \"" << json_escape(in.binary_sha256) << "\",\n"
-               << "  \"git_commit\": \"" << json_escape(in.git_commit) << "\",\n"
-               << "  \"oracle_site_dir\": \"" << json_escape(in.oracle_site_dir) << "\",\n"
-               << "  \"oracle_site_dir_set\": "
-               << (in.oracle_site_dir_set ? "true" : "false") << ",\n"
-               << "  \"protocol_config\": " << in.protocol.to_json() << "\n"
-               << "}\n";
-        }
+        std::ostringstream pj;
+        pj << "{\n"
+           << "  \"dataset\": \"" << json_escape(in.dataset) << "\",\n"
+           << "  \"matrix_path\": \"" << json_escape(in.matrix_path) << "\",\n"
+           << "  \"matrix_md5\": \"" << json_escape(in.matrix_md5) << "\",\n"
+           << "  \"matrix_sha256\": \"" << json_escape(in.matrix_sha256) << "\",\n"
+           << "  \"binary_path\": \"" << json_escape(in.binary_path) << "\",\n"
+           << "  \"binary_sha256\": \"" << json_escape(in.binary_sha256) << "\",\n"
+           << "  \"git_commit\": \"" << json_escape(in.git_commit) << "\",\n"
+           << "  \"oracle_site_dir\": \"" << json_escape(in.oracle_site_dir) << "\",\n"
+           << "  \"oracle_site_dir_set\": "
+           << (in.oracle_site_dir_set ? "true" : "false") << ",\n"
+           << "  \"protocol_config\": " << in.protocol.to_json() << "\n"
+           << "}\n";
+        if (!publish_run_artifact(output_dir + "/provenance.json", pj.str())) return false;
     }
-    return true;
+    return publish_run_artifact(output_dir + "/RUN_RECEIPT.json", build_run_receipt_json(in) + "\n");
 }
 
 }  // namespace flexaids

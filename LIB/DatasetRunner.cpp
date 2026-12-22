@@ -24,6 +24,7 @@
 #include "json_value.h"   // ligand-topology sidecar reader
 #include "DatasetRunnerStats.h"  // PoseRmsdOutcome / hungarian_rmsd declarations
 #include "DatasetThermoLog.h"
+#include "DatasetResume.h"
 #include "AsyncPipeline.h"
 #include "BenchmarkRunner.h"
 #include "ProtocolConfig.h"
@@ -104,13 +105,16 @@ void apply_restart_thermo(DockingResult& result, const DatasetThermoLog& log,
     const bool compatible = log.protocol_matches(temperature, result.matrix_md5);
     const bool complete = compatible && (!log.log_Z || log.protocol_temperature) &&
         log.coherent(temperature, statmech::kB_kcal);
+    // has_free_energy requires an internally consistent ensemble estimate.
+    // Keep cf_fallback set for both a named proxy dG and an elected CF.
+    // Neither is an experimental binding free energy.
     const auto dg = make_predicted_dg(complete, static_cast<float>(log.free_energy),
                                       0.0f, std::isfinite(result.elected_cf)
                                                 ? result.elected_cf : result.best_score);
-    result.predicted_dG = !complete && compatible && log.fallback_dG
-        ? static_cast<float>(*log.fallback_dG) : dg.predicted_dG;
     result.has_free_energy = dg.has_free_energy;
     result.cf_fallback = dg.cf_fallback;
+    result.predicted_dG = !complete && compatible && log.fallback_dG
+        ? static_cast<float>(*log.fallback_dG) : dg.predicted_dG;
     result.thermo_restart = restart;
     if (!compatible) return;
     if (log.search_entropy) {
@@ -169,7 +173,7 @@ static std::string reported_number(bool available, double value) {
 
 static constexpr const char* ledger_header =
     ",thermo_stage,thermo_temperature_K,thermo_sample_count,thermo_restart,"
-    "has_search_entropy_proxy,has_ensemble_log_Z";
+    "has_search_entropy_proxy,has_ensemble_log_Z,evidence_write_failed";
 
 static void write_ledger_fields(std::ostream& out, const DockingResult& result) {
     out << ',' << result.thermo_stage
@@ -177,7 +181,8 @@ static void write_ledger_fields(std::ostream& out, const DockingResult& result) 
         << ',' << (result.thermo_sample_count > 0 ? std::to_string(result.thermo_sample_count) : "NA")
         << ',' << result.thermo_restart
         << ',' << (result.has_search_entropy_proxy ? 1 : 0)
-        << ',' << (result.has_ensemble_log_Z ? 1 : 0);
+        << ',' << (result.has_ensemble_log_Z ? 1 : 0)
+        << ',' << (result.evidence_write_failed ? 1 : 0);
 }
 
 // Preserve a broad, fixed candidate set before any post-docking validator or
@@ -6174,10 +6179,10 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         return t;
     };
 
-    // ── RUN_RECEIPT.json + legacy provenance.json ─────────────────────────
-    // Align with C0 iCloud launch scripts: matrix/binary hashes, GA knobs,
-    // mode, seed flags, and a full ProtocolConfig JSON snapshot. Best-effort:
-    // failure here must not block docking.
+    // Resolve once for the receipt and every child. Validate any existing
+    // observation and completed checkpoints before changing output.
+    resume::Run run;
+    std::string matrix_md5, data_dir_arg;
     {
         auto sha256_of = [](const std::string& path) -> std::string {
             if (path.empty() || !fs::exists(path) || !is_safe_exec_path(path)) return "";
@@ -6281,26 +6286,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                 for (auto& ch : code) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
                 receipt.executed_codes.push_back(code);
             }
-            // Sidecar first, then hash the sidecar: the digest is then over a
-            // real file anyone can rehash with shasum, by the same code path as
-            // matrix_sha256/binary_sha256, instead of an in-process digest of a
-            // string nobody can see.
-            const std::string codes_txt = config.output_dir + "/executed_codes.txt";
-            {
-                std::error_code mkec;
-                fs::create_directories(config.output_dir, mkec);
-                std::ofstream cf(codes_txt, std::ios::trunc);
-                if (cf) {
-                    for (const auto& c : receipt.executed_codes) cf << c << "\n";
-                    cf.close();
-                    receipt.executed_codes_file = codes_txt;
-                    receipt.executed_codes_sha256 = sha256_of(codes_txt);
-                } else {
-                    std::cerr << "[WARN] Could not write executed_codes.txt to "
-                              << config.output_dir << "; the receipt will carry the list "
-                              << "but no sha256\n";
-                }
-            }
             // What that list CLAIMS to implement. Only datasets whose code list
             // is generated have a declared source; for the others the fields stay
             // empty and the validator reports NO_DECLARED_SOURCE rather than
@@ -6318,14 +6303,12 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             }
         }
 
-        if (flexaids::write_run_receipt(config.output_dir, receipt,
-                                        /*also_write_provenance_json=*/true)) {
-            std::cout << tui::strawberry() << "[DatasetRunner]" << tui::reset() << " Wrote RUN_RECEIPT.json + provenance.json → "
-                      << config.output_dir << "\n";
-        } else {
-            std::cerr << "[WARN] Could not write RUN_RECEIPT.json to "
-                      << config.output_dir << "\n";
-        }
+        run = resume::prepare(entries, config, receipt, deterministic_ga_seed);
+        matrix_md5 = receipt.matrix_md5;
+        const auto data_dir = flexaids::fs_safe::canonical_or(fs::path(matrix_path).parent_path().string());
+        if (!is_safe_exec_path(data_dir))
+            throw std::runtime_error("Unsafe runtime data directory");
+        data_dir_arg = " --data-dir " + shell_quote(data_dir) + " ";
     }
 
     std::cout << tui::strawberry() << "[DatasetRunner]" << tui::reset() << " Docking " << entries.size() << " entries ("
@@ -6495,6 +6478,7 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
     // Overlaps per-complex result writing with the next complex's docking.
     // Queue depth 4 keeps at most 4 pending I/O tasks; 2 background workers
     // drain the queue.  stop() is called after the docking loop to flush.
+    auto published = std::make_shared<std::vector<unsigned char>>(entries.size(), 0);
     AsyncPipeline io_pipeline(/*max_queue_depth=*/4, /*num_workers=*/2);
     io_pipeline.start();
 
@@ -6556,7 +6540,8 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         // v58 default: consensus-5r (v50b proved +2% vs single-run v55).
         // FLEXAIDDS_RESTARTS via protocol_cfg_ (ProtocolConfig::from_env).
         const int n_restarts = std::max(1, protocol_cfg_.restarts);
-        std::vector<std::string> all_prefixes;  // populated by exec_dock loop below
+        const auto all_prefixes = resume::prefixes(out_dir, entry.pdb_id, n_restarts);
+        result.matrix_md5 = matrix_md5;
 
         // ── Grid reuse: check if a prior same-receptor run left a grid file ──
         // Look up the completed prefix for this receptor.  If found, check for
@@ -6586,149 +6571,14 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                       << " reusing grid from " << reusable_grid_path << "\n";
         }
 
-        // ── Skip-if-complete check ───────────────────────────────────────
-        // A run is complete when its output dir contains either a successful
-        // per-complex result.csv row or >=1 clustered pose PDB with a non-empty
-        // stdout.log. The CSV path matters for resumed campaigns because some
-        // historical successful runs wrote result.csv but no *_mode_/*.pdb pose
-        // artifact matching the older predicate.
-        // FLEXAIDDS_IGNORE_CACHE=1 forces re-run regardless of cached result.csv.
-        // Use when the binary or scoring parameters changed between runs so stale
-        // cached results from a different binary are not silently reused.
-        const bool ignore_cache = protocol_cfg_.ignore_cache;
-        bool skip = false;
-        bool cached_csv_success = false;
-        float cached_csv_best_score = 0.0f;
-        float cached_csv_predicted_dg = 0.0f;
-        bool cached_csv_has_free_energy = false;
-        bool cached_csv_cf_fallback = true;
-        int cached_csv_num_poses = 0;
-        int cached_docking_exit_code = -1;
-        bool cached_docking_completed = false;
-        double cached_csv_wall_time_s = 0.0;
-        if (!ignore_cache && config.skip_completed && fs::exists(out_dir)) {
-            int cached_poses = 0;
-            try {
-                for (const auto& f : fs::directory_iterator(out_dir)) {
-                    const std::string fname = f.path().filename().string();
-                    if ((fname.find("_mode_") != std::string::npos ||
-                         fname.find("_cluster_") != std::string::npos) &&
-                        fname.size() > 4 &&
-                        fname.substr(fname.size() - 4) == ".pdb") {
-                        ++cached_poses;
-                    }
-                }
-            } catch (...) {}
-
-            const std::string result_csv_path = out_dir + "/result.csv";
-            try {
-                // Inside a try, so this was never an abort risk -- converted
-                // anyway so the invariant for this file is the simple one
-                // ("no throwing file_size here") rather than one that depends
-                // on a surrounding try block staying where it is.
-                if (flexaids::fs_safe::file_size_or(result_csv_path) > 0) {
-                    std::ifstream csv(result_csv_path);
-                    std::string header;
-                    std::string row;
-                    if (std::getline(csv, header) && std::getline(csv, row)) {
-                        std::vector<std::string> cells;
-                        std::stringstream ss(row);
-                        std::string cell;
-                        while (std::getline(ss, cell, ',')) {
-                            while (!cell.empty() &&
-                                   (cell.back() == '\r' || cell.back() == '\n' ||
-                                    cell.back() == ' ' || cell.back() == '\t')) {
-                                cell.pop_back();
-                            }
-                            while (!cell.empty() &&
-                                   (cell.front() == ' ' || cell.front() == '\t')) {
-                                cell.erase(cell.begin());
-                            }
-                            cells.push_back(cell);
-                        }
-                        std::vector<std::string> headers;
-                        {
-                            std::stringstream hs(header);
-                            std::string hcell;
-                            while (std::getline(hs, hcell, ',')) {
-                                while (!hcell.empty() &&
-                                       (hcell.back() == '\r' || hcell.back() == '\n' ||
-                                        hcell.back() == ' ' || hcell.back() == '\t')) {
-                                    hcell.pop_back();
-                                }
-                                while (!hcell.empty() &&
-                                       (hcell.front() == ' ' || hcell.front() == '\t')) {
-                                    hcell.erase(hcell.begin());
-                                }
-                                headers.push_back(hcell);
-                            }
-                        }
-                        auto cell_for = [&](const std::string& name) -> std::string {
-                            for (size_t i = 0; i < headers.size() && i < cells.size(); ++i) {
-                                if (headers[i] == name) return cells[i];
-                            }
-                            return std::string();
-                        };
-                        auto parse_int_cell = [&](const std::string& name, int fallback) -> int {
-                            const std::string v = cell_for(name);
-                            if (v.empty() || v == "NA") return fallback;
-                            try { return std::stoi(v); } catch (...) { return fallback; }
-                        };
-                        auto parse_float_cell = [&](const std::string& name, float fallback) -> float {
-                            const std::string v = cell_for(name);
-                            if (v.empty() || v == "NA") return fallback;
-                            try { return std::stof(v); } catch (...) { return fallback; }
-                        };
-                        auto parse_double_cell = [&](const std::string& name, double fallback) -> double {
-                            const std::string v = cell_for(name);
-                            if (v.empty() || v == "NA") return fallback;
-                            try { return std::stod(v); } catch (...) { return fallback; }
-                        };
-                        const std::string success_cell = cell_for("success");
-                        cached_csv_success =
-                            success_cell == "1" || success_cell == "true" || success_cell == "True";
-                        cached_csv_best_score = parse_float_cell("best_score", 0.0f);
-                        cached_csv_predicted_dg = parse_float_cell("predicted_dG", 0.0f);
-                        {
-                            const std::string hf = cell_for("has_free_energy");
-                            cached_csv_has_free_energy =
-                                hf == "1" || hf == "true" || hf == "True";
-                            const std::string cfb = cell_for("cf_fallback");
-                            if (!cfb.empty()) {
-                                cached_csv_cf_fallback =
-                                    cfb == "1" || cfb == "true" || cfb == "True";
-                            } else {
-                                cached_csv_cf_fallback = !cached_csv_has_free_energy;
-                            }
-                        }
-                        cached_csv_num_poses = parse_int_cell("num_poses", 0);
-                        result.matrix_md5 = cell_for("matrix_md5");
-                        cached_csv_wall_time_s = parse_double_cell("wall_time_s", 0.0);
-                        // A pose or stale success flag does not witness a child
-                        // exit. Legacy cache rows remain explicitly unwitnessed.
-                        cached_docking_exit_code = docking_exit_code_or_unknown(cell_for("docking_exit_code"));
-                        const auto completed = cell_for("docking_completed");
-                        cached_docking_completed = completed == "1" || completed == "true" || completed == "True";
-                    }
-                }
-            } catch (...) {
-                cached_csv_success = false;
-            }
-
-            const bool cached_stdout = flexaids::fs_safe::file_size_or(stdout_path) > 0;
-            const bool cached_csv_complete = (cached_csv_num_poses > 0) || cached_csv_success;
-            if (cached_csv_complete || (cached_poses > 0 && cached_stdout)) {
-                skip = true;
-                std::cerr << "  [CACHED] " << entry.pdb_id << " -- "
-                          << (cached_csv_complete ?
-                              "result.csv with " + std::to_string(cached_csv_num_poses) + " pose(s)" :
-                              std::to_string(cached_poses) + " pose artifact(s)")
-                          << " already on disk, skipping\n";
-            }
+        // A checked completion marker, never a success flag or snapshot count,
+        // is the sole source of a cached successful child exit.
+        const bool skip = run.cached_wall[idx].has_value();
+        if (skip) {
+            result.wall_time_s = *run.cached_wall[idx];
+            std::cerr << "  [RESUME] " << entry.pdb_id << " verified " << n_restarts
+                      << " completed attempt(s)\n";
         }
-
-        // Cached execution status is read separately from its receipt; the
-        // initial value of ret must not manufacture a successful child exit.
         int ret = 0;
 
         if (!skip) {
@@ -7659,48 +7509,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             }
 
             // Build FlexAIDdS command with --config
-            // Resolve the runtime data directory with reproducible precedence.
-            // Paths are shell_quote'd: dock still uses /bin/sh -c for env
-            // prefixes + stdout/stderr redirection (fork_exec_argv cannot).
-            std::string data_dir_arg;
-            std::string selected_matrix_path;
-            {
-                // FLEXAIDDS_DATA_DIR remains the explicit matrix-swap hook for
-                // controlled A/B tests. Normal runs prefer data staged beside
-                // the binary so uncommitted WRK edits cannot silently change a
-                // benchmark; WRK remains a development-only fallback.
-                const std::string& dd_override = protocol_cfg_.data_dir;
-                if (!dd_override.empty() &&
-                    fs::exists(dd_override + "/MC_st0r5.2_6.dat")) {
-                    // canonical() throws when any component is missing; this
-                    // runs once per docking target, so that abort lands mid
-                    // campaign. Fall back to the path as given -- the
-                    // is_safe_exec_path() check below still gates it.
-                    const std::string canon = flexaids::fs_safe::canonical_or(dd_override);
-                    if (!is_safe_exec_path(canon)) {
-                        throw std::runtime_error(
-                            "FLEXAIDDS_DATA_DIR/path is unsafe for shell (NUL/newline/control)");
-                    }
-                    data_dir_arg = " --data-dir " + shell_quote(canon) + " ";
-                    selected_matrix_path = canon + "/MC_st0r5.2_6.dat";
-                } else {
-                    std::string bin_dir = flexaidds_bin;
-                    auto slash = bin_dir.rfind('/');
-                    if (slash != std::string::npos) bin_dir = bin_dir.substr(0, slash);
-                    const std::string staged_candidate = bin_dir;
-                    const std::string wrk_candidate = bin_dir + "/../WRK";
-                    if (fs::exists(staged_candidate + "/MC_st0r5.2_6.dat")) {
-                        data_dir_arg = " --data-dir " +
-                                       shell_quote(flexaids::fs_safe::canonical_or(staged_candidate)) + " ";
-                        selected_matrix_path = staged_candidate + "/MC_st0r5.2_6.dat";
-                    } else if (fs::exists(wrk_candidate + "/MC_st0r5.2_6.dat")) {
-                        data_dir_arg = " --data-dir " +
-                                       shell_quote(flexaids::fs_safe::canonical_or(wrk_candidate)) + " ";
-                        selected_matrix_path = wrk_candidate + "/MC_st0r5.2_6.dat";
-                    }
-                }
-            }
-            result.matrix_md5 = md5_of(selected_matrix_path);
             // ── Per-worker OMP thread budget ──────────────────────────
             // Each FlexAIDdS subprocess inherits the parent environment, so
             // OMP_NUM_THREADS must be set explicitly in the command string.
@@ -8015,7 +7823,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                     result.wall_time_s += dock_timer.elapsed_s();
                 }
             }
-            all_prefixes.push_back(ri_prefix);
 
             }  // end multi-restart loop (ri)
 
@@ -8047,24 +7854,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             }
         }  // end if (!skip)
 
-        // ── Build pooled prefix list for Fix B selection ─────────────────────
-        // For fresh runs, all_prefixes was populated by the restart loop above.
-        // For cached (skip=true) runs we reconstruct from whatever restart subdirs
-        // are already on disk.  This ensures re-scored runs automatically gain
-        // benefit from any previously-completed restarts.
-        if (all_prefixes.empty()) {
-            for (int ri = 0; ri < n_restarts; ri++) {
-                std::string ri_dir2    = (ri == 0) ? out_dir
-                    : (out_dir + "/r" + std::to_string(ri));
-                std::string ri_prefix2 = (ri == 0) ? out_prefix
-                    : (ri_dir2 + "/" + entry.pdb_id);
-                // FO dual-suffix heads (prefix_minPts_rank.pdb) must count too —
-                // otherwise FO-only restarts are dropped from the election/BCR pool.
-                if (has_emitted_cluster_heads(ri_prefix2))
-                    all_prefixes.push_back(ri_prefix2);
-            }
-            if (all_prefixes.empty()) all_prefixes.push_back(out_prefix);
-        }
         if (n_restarts > 1) {
             std::cerr << "  [POOL] " << entry.pdb_id
                       << " pooling " << all_prefixes.size()
@@ -8073,41 +7862,49 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
 
         // ── Parse results ────────────────────────────────────────────────
         // Shared by both the fresh-run and cached-run paths.
-        // Check for output files: <prefix>_INI.pdb, clustered PDBs
+        // Use the same CF/DP and FastOPTICS heads as the selector. Each
+        // expected attempt must contribute a readable, finite coordinate set.
         int n_poses = 0;
-        float best_cf = std::numeric_limits<float>::infinity();
-
-        // Count clustered output PDBs
-        try {
-            for (const auto& f : fs::directory_iterator(out_dir)) {
-                std::string fname = f.path().filename().string();
-                // FlexAID output: <prefix>_mode_N.pdb or <prefix>_cluster_N.pdb
-                if ((fname.find("_mode_") != std::string::npos ||
-                     fname.find("_cluster_") != std::string::npos) &&
-                    fname.size() > 4 && fname.substr(fname.size()-4) == ".pdb") {
-                    n_poses++;
-                }
+        int selection_snapshot_count = 0; // preserve the original guard input
+        bool complete_heads = true;
+        bool protocol_verified = true;
+        bool protocol_mismatch = false;
+        std::vector<DatasetThermoLog> restart_logs(n_restarts);
+        for (int ri = 0; ri < n_restarts; ++ri) {
+            const auto& prefix = all_prefixes[ri];
+            const auto heads = enumerate_emitted_cluster_heads(prefix);
+            if (heads.empty()) complete_heads = false;
+            for (const auto& head : heads) {
+                if (resume::has_coordinates(head.path)) ++n_poses;
+                else complete_heads = false;
             }
-        } catch (...) {}
+            auto& log = restart_logs[ri];
+            std::ifstream child_stdout(fs::path(prefix).parent_path() / "stdout.log");
+            for (std::string line; std::getline(child_stdout, line); ) log.consume(line);
+            if (!log.protocol_temperature) protocol_verified = false;
+            if (!log.protocol_matches(config.temperature, matrix_md5)) protocol_mismatch = true;
+        }
+        protocol_verified = protocol_verified && !protocol_mismatch;
+        const auto& thermo_log = restart_logs.front();
+        float best_cf = std::numeric_limits<float>::infinity();
 
         // Parse stdout for n_chrom_snapshot, CF scores, and clash diagnostics
         std::ifstream stdout_file(stdout_path);  // stdout_path declared above
         long clashed_count = 0, total_evals = 0;
         // -1 == the engine did not report a count. NOT zero, NOT derived.
         long evals_actual_parsed = -1;
-        DatasetThermoLog thermo_log;
         if (stdout_file.is_open()) {
             std::string line;
             while (std::getline(stdout_file, line)) {
-                thermo_log.consume(line);
                 // "n_chrom_snapshot=N" — total individuals evaluated
                 if (line.find("n_chrom_snapshot=") != std::string::npos) {
                     auto pos = line.find('=');
                     if (pos != std::string::npos) {
                         try {
                             long snap = std::stol(line.substr(pos+1));
-                            n_poses = std::max(n_poses, static_cast<int>(snap));
-                            total_evals = std::max(total_evals, snap);
+                            if (snap > 0 && snap <= std::numeric_limits<int>::max())
+                                selection_snapshot_count = std::max(selection_snapshot_count,
+                                                                    static_cast<int>(snap));
                         } catch (...) {}
                     }
                 }
@@ -8182,12 +7979,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                     }
                 }
             }
-        }
-
-        if (skip && cached_csv_success) {
-            n_poses = std::max(n_poses, cached_csv_num_poses);
-            best_cf = cached_csv_best_score;
-            result.wall_time_s = cached_csv_wall_time_s;
         }
 
         // ── Clash diagnostics ────────────────────────────────────────────────
@@ -8317,9 +8108,10 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
 
         // Runtime completion is tracked separately from benchmark success.
         // The latter is only true once we have a valid pose RMSD under 2 Å.
-        result.docking_exit_code = skip ? cached_docking_exit_code : ret;
-        const bool docking_completed = (result.docking_exit_code == 0 && n_poses > 0 &&
-                                        !result.stuck && (!skip || cached_docking_completed));
+        result.docking_exit_code = ret;
+        const bool docking_completed = (ret == 0 && complete_heads && n_poses > 0 &&
+                                        !result.stuck && !protocol_mismatch);
+        if (protocol_mismatch) result.rmsd_fail_reason = "protocol_mismatch";
         result.docking_completed = docking_completed;
         if (!docking_completed && result.rmsd_fail_reason == "none")
             result.rmsd_fail_reason = "docking_incomplete";
@@ -8479,12 +8271,12 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                             thermo_log.search_entropy.has_value() &&
                             election_search_entropy >= 0.8f &&
                             election_search_entropy <= 1.2f &&
-                            n_poses >= 80 &&
-                            n_poses <= 200;
+                            selection_snapshot_count >= 80 &&
+                            selection_snapshot_count <= 200;
                         const bool low_entropy_gate =
                             thermo_log.search_entropy.has_value() &&
                             election_search_entropy <= 0.45f &&
-                            n_poses <= 1;
+                            selection_snapshot_count <= 1;
 
                         int best_i = -1;
                         if (high_entropy_gate) {
@@ -8822,16 +8614,14 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             }
         }
 
-        // Publishable modes never inject crystal pose into the GA. Track that
-        // protocol exposure independently of seed_echo (literal _INI election).
-        // native_pose_seeded is reserved for legacy UNSET ablations only.
-        result.native_pose_seeded =
-            config.mode != BenchmarkMode::AUTONOMOUS &&
-            config.mode != BenchmarkMode::DEFINED_CLEFT_REDOCK &&
-            config.mode != BenchmarkMode::ORACLE_CEILING;
-        result.native_pose_seed_fraction = result.native_pose_seeded ? 0.90f : 0.0f;
-        result.protocol_claim_eligible =
-            !result.native_pose_seeded && !result.seed_echo;
+        // The generated config sets reference_ligand.seed_fraction=0 and
+        // disables pose seeding in every mode. Keep oracle/unspecified runs
+        // outside the publication gate, regardless of which pose wins.
+        result.native_pose_seeded = false;
+        result.native_pose_seed_fraction = 0.0f;
+        result.protocol_claim_eligible = docking_completed && protocol_verified &&
+            (config.mode == BenchmarkMode::AUTONOMOUS ||
+             config.mode == BenchmarkMode::DEFINED_CLEFT_REDOCK) && !result.seed_echo;
         result.success_rmsd = false;
         result.success = false;
 
@@ -8926,13 +8716,12 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             // Parse restart / cluster from path: .../r3/1G9V_2.pdb or .../1G9V_2.pdb
             {
                 const fs::path ep(elected_pose_pdb);
-                const std::string parent = ep.parent_path().filename().string();
-                if (!parent.empty() && parent[0] == 'r' && parent.size() > 1 &&
-                    std::isdigit(static_cast<unsigned char>(parent[1]))) {
-                    try { result.elected_restart = std::stoi(parent.substr(1)); }
-                    catch (...) { result.elected_restart = -1; }
-                } else {
-                    result.elected_restart = 0;
+                result.elected_restart = -1;
+                for (int ri = 0; ri < n_restarts; ++ri) {
+                    if (ep.parent_path() == fs::path(all_prefixes[ri]).parent_path()) {
+                        result.elected_restart = ri;
+                        break;
+                    }
                 }
                 // stem like 1G9V_2
                 const std::string stem = ep.stem().string();
@@ -8941,14 +8730,6 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                     try { result.elected_cluster = std::stoi(stem.substr(us + 1)); }
                     catch (...) { result.elected_cluster = -1; }
                 }
-            }
-            // Consensus can replace the initial winner. Never borrow another
-            // restart's partition or entropy when its output is missing.
-            if (result.elected_restart > 0) {
-                thermo_log = {};
-                std::ifstream elected_stdout(fs::path(elected_pose_pdb).parent_path() / "stdout.log");
-                for (std::string line; std::getline(elected_stdout, line); )
-                    thermo_log.consume(line);
             }
             // Exact emitted-pose CF audit from the elected artifact.
             {
@@ -8979,7 +8760,7 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                 }
             }
             if (result.elected_restart >= 0 && result.elected_restart < n_restarts) {
-                apply_restart_thermo(result, thermo_log, result.elected_restart,
+                apply_restart_thermo(result, restart_logs[result.elected_restart], result.elected_restart,
                                      config.temperature, entry.conc_M);
             }
             const std::string elect_dst = out_dir + "/elected_pose.pdb";
@@ -9512,8 +9293,8 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             result.tencom_pose_sha256 == result.pose_sha256;
 
         try {
-            std::ofstream vp(out_dir + "/validator_provenance.json");
-            if (vp) {
+            std::ostringstream vp;
+            {
                 vp << "{\n"
                    << "  \"pdb_id\": \"" << entry.pdb_id << "\",\n"
                    << "  \"pose_sha256\": \"" << result.pose_sha256 << "\",\n"
@@ -9586,33 +9367,14 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                    << (result.claim_ready ? "true" : "false") << "\n"
                    << "}\n";
             }
+            result.evidence_write_failed = !vp ||
+                !flexaids::publish_run_artifact(out_dir + "/validator_provenance.json", vp.str());
         } catch (...) {
-            // CSV output still carries the complete validator provenance.
+            result.evidence_write_failed = true;
         }
-
+        if (result.evidence_write_failed) result.claim_ready = false;
         report.results[idx] = result;
 
-        // ── TargetServer: register completed session ─────────────────────
-        {
-            auto ts_it2 = target_servers_.find(entry.receptor_path);
-            if (ts_it2 != target_servers_.end() && docking_completed && result.has_ensemble_log_Z) {
-                auto& sess = sessions[idx];
-                sess.completed = true;
-                sess.n_poses = result.num_poses;
-                // The session and its F-like score must describe the same
-                // BindingPopulation. In particular, log_Z == 0 means Z == 1.
-                sess.log_Z = result.ensemble_log_Z;
-                sess.best_energy = -statmech::kB_kcal * config.temperature * sess.log_Z;
-                sess.conc_M = entry.conc_M;
-                // TODO: best_center / conformer_populations from actual BindingMode data.
-                // Live call — do not comment this out; GPF/TargetServer depends on it.
-                ts_it2->second->register_result(sess);
-            }
-        }
-
-        // ── Grid reuse: register this run's prefix for subsequent ligands ──
-        // Only the first completed run per receptor registers its prefix so
-        // that later same-receptor entries can find and reuse its grid file.
         if (docking_completed && !entry.receptor_path.empty()) {
             std::lock_guard<std::mutex> lock(grid_reuse_mtx);
             if (receptor_completed_prefix.find(entry.receptor_path)
@@ -9627,11 +9389,11 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
         // The lambda captures all data by value (or const reference to entries
         // which outlive the pipeline).  The final summary CSV and markdown
         // report are written synchronously after io_pipeline.stop().
-        io_pipeline.enqueue([result, out_dir]() {
+        io_pipeline.enqueue([result, out_dir, n_restarts, protocol_verified,
+                             run_hash = run.sha256, published, idx]() {
             try {
-                std::string csv_path = out_dir + "/result.csv";
-                std::ofstream ofs(csv_path);
-                if (ofs.is_open()) {
+                std::ostringstream ofs;
+                {
                     ofs << "pdb_id,best_score,rmsd_to_crystal,rmsd_hungarian,predicted_dG,"
                            "predicted_dH,predicted_TdS,shannon_entropy,search_entropy_proxy,num_poses,"
                            "wall_time_s,success,success_rmsd,pb_pass,success_pb,claim_ready,"
@@ -9768,9 +9530,17 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                     write_ledger_fields(ofs, result);
                     ofs << "\n";
                 }
-            } catch (...) {
-                // Per-complex CSV is best-effort; failures are non-fatal.
-                // The aggregate write_report() still has all data.
+                if (!ofs || !flexaids::publish_run_artifact(out_dir + "/result.csv", ofs.str()))
+                    throw std::runtime_error("could not publish result.csv");
+                if (result.docking_completed && protocol_verified && !result.evidence_write_failed) {
+                    const auto marker = resume::checkpoint(out_dir, result.pdb_id, run_hash,
+                                                           n_restarts, result.wall_time_s);
+                    if (!flexaids::publish_run_artifact(out_dir + "/completed.sha256", marker))
+                        throw std::runtime_error("could not publish completion marker");
+                }
+                (*published)[idx] = 1;
+            } catch (const std::exception& error) {
+                std::cerr << "[EVIDENCE] " << result.pdb_id << ": " << error.what() << '\n';
             }
         });
     };
@@ -9819,6 +9589,28 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
     // ── Flush async I/O pipeline ─────────────────────────────────────────
     // Blocks until all pending per-complex CSV writes complete.
     io_pipeline.stop();
+
+    // Drain publication before registering any ligand sessions. A child can
+    // have exited successfully while the runner failed to retain its result.
+    for (size_t i = 0; i < entries.size(); ++i) {
+        auto& result = report.results[i];
+        if (!(*published)[i] && result.docking_completed) result.evidence_write_failed = true;
+        if (result.evidence_write_failed) {
+            result.claim_ready = result.protocol_claim_eligible = false;
+            std::cerr << "[EVIDENCE] " << entries[i].pdb_id << " has incomplete result evidence\n";
+            continue;
+        }
+        const auto ts = target_servers_.find(entries[i].receptor_path);
+        if (ts == target_servers_.end() || !result.docking_completed || !result.has_ensemble_log_Z)
+            continue;
+        auto& session = sessions[i];
+        session.completed = true;
+        session.n_poses = result.num_poses;
+        session.log_Z = result.ensemble_log_Z;
+        session.best_energy = -statmech::kB_kcal * config.temperature * session.log_Z;
+        session.conc_M = entries[i].conc_M;
+        ts->second->register_result(session);
+    }
 
     // ── TargetServer: cross-ligand competitive binding analysis ────────
     for (const auto& [receptor_path, ts] : target_servers_) {

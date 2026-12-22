@@ -2629,3 +2629,228 @@ TEST(OnlyCodesSplit, CaseIsFoldedAndDuplicatesCollapse)
     EXPECT_EQ(got.size(), 1u);
     EXPECT_EQ(*got.begin(), "1HNN");
 }
+
+#ifndef _WIN32
+namespace {
+// A synthetic child exercises the real runner, including fork/exec, pooling,
+// receipt validation and asynchronous row publication. It performs no docking.
+class DatasetRunnerEvidence : public testing::Test {
+protected:
+    fs::path base, out, child;
+    DockingConfig config;
+    DatasetEntry entry;
+    std::map<std::string, std::optional<std::string>> original_env;
+
+    void env(const char* key, const std::string& value) {
+        if (!original_env.contains(key)) {
+            const auto* old = std::getenv(key);
+            original_env[key] = old ? std::optional<std::string>(old) : std::nullopt;
+        }
+        ::setenv(key, value.c_str(), 1);
+    }
+    void SetUp() override {
+        base = fs::temp_directory_path() / ("dataset-runner-proof-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(base);
+        out = base / "out";
+        child = base / "engine";
+        env("FLEXAIDDS_BINARY", child.string());
+        env("FLEXAIDDS_DATA_DIR", base.string());
+        env("FLEXAIDDS_RESTARTS", "1");
+        env("FLEXAIDDS_PARALLEL_RESTARTS", "0");
+        env("FLEXAIDDS_IGNORE_CACHE", "0");
+        env("FLEXAIDDS_HVIB", "0");
+        env("FLEXAIDDS_NO_SEC", "1");
+        env("FLEXAIDDS_POSEBUSTERS_BIN", (base / "absent").string());
+        env("DATASET_TEST_CASE", "normal");
+        std::ofstream(base / "MC_st0r5.2_6.dat") << "matrix";
+        entry.pdb_id = "TEST";
+        entry.source = "synthetic";
+        entry.receptor_path = (base / "receptor.pdb").string();
+        entry.ligand_path = (base / "ligand.sdf").string();
+        std::ofstream(entry.receptor_path) <<
+            "ATOM      1  CA  ALA A   7       8.000   2.000   3.000  1.00  0.00           C\nEND\n";
+        std::ofstream(entry.ligand_path) <<
+            "Synthetic\nfixture\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n"
+            "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "M  END\n$$$$\n";
+        config.output_dir = out.string();
+        config.ga_population = 100;
+        config.ga_generations = 10;
+        config.mode = BenchmarkMode::AUTONOMOUS;
+        config.force_rigid = true;
+        config.receptor_rotamer_prep = false;
+        config.omp_threads_per_worker = 1;
+        std::ofstream(child) << R"SH(#!/bin/sh
+set -eu
+[ "$FLEXAIDDS_REPORT_PROTOCOL" = 1 ] || exit 30
+while [ "$1" != -o ]; do shift; done
+prefix=$2
+dir=$(dirname "$prefix")
+echo run >> "$FLEXAIDDS_DATA_DIR/launches"
+temperature=300
+[ "$DATASET_TEST_CASE" != mismatch ] || temperature=310
+echo "[RUN_PROTOCOL] temperature_K=$temperature matrix_md5=21b72c0b7adc5c7b4a50ffcb90d92dd6"
+case "$prefix" in
+  */r1/*) count=900; cf=-12; z=0; entropy=1 ;;
+  *) count=1000; cf=-5; z=5; entropy=2 ;;
+esac
+echo "H_final = $entropy"
+echo "[ENSEMBLE] stage=post_rescore temperature_K=300 n=1 F=0 mean=0 S=0 log_Z=0 claim_validity=proxy_only"
+if [ "$DATASET_TEST_CASE" != nogrand ]; then
+    echo "[GRAND] log_Z=$z ligand=ga-ligand n_modes=1 conc=1 temperature_K=300 claim_validity=proxy_only"
+fi
+[ "$DATASET_TEST_CASE" = nosnapshot ] || echo "n_chrom_snapshot=17"
+if [ "$DATASET_TEST_CASE" != missing ] || [ "$count" != 900 ]; then
+    echo "[EVALS] evals_actual=$count"
+fi
+if [ "$DATASET_TEST_CASE" = duplicate ] && [ "$count" = 900 ]; then echo "[EVALS] evals_actual=$count"; fi
+echo "[GA-STOP] reason=max_generations completed_generations=10 max_generations=10 population=100 NO_SEC=1" >&2
+[ "$DATASET_TEST_CASE" != empty ] || exit 0
+suffix=0
+[ "$DATASET_TEST_CASE" != dual ] || suffix=3_0
+pose="$prefix"_"$suffix".pdb
+echo "REMARK CF=$cf" > "$pose"
+echo "REMARK Frequency: 2" >> "$pose"
+[ "$DATASET_TEST_CASE" != malformed ] || exit 0
+echo "HETATM    1  C1  LIG A   1       5.000   0.000   0.000  1.00  0.00           C" >> "$pose"
+echo "END" >> "$pose"
+[ "$DATASET_TEST_CASE" != blockcsv ] || mkdir "$dir/result.csv"
+[ "$DATASET_TEST_CASE" != failed ] || exit 7
+exit 0
+)SH";
+        fs::permissions(child, fs::perms::owner_exec, fs::perm_options::add);
+    }
+
+    void TearDown() override {
+        for (const auto& [key, value] : original_env) {
+            if (value) ::setenv(key.c_str(), value->c_str(), 1);
+            else ::unsetenv(key.c_str());
+        }
+        fs::remove_all(base);
+    }
+
+    BenchmarkReport execute() {
+        DatasetRunner runner((base / "cache").string());
+        return runner.run({entry}, config);
+    }
+
+    std::string read(const fs::path& file) {
+        std::ifstream is(file);
+        return {std::istreambuf_iterator<char>(is), std::istreambuf_iterator<char>()};
+    }
+};
+
+TEST_F(DatasetRunnerEvidence, EmittedHeadsAloneDeterminePoseCount) {
+    for (const auto* name : {"normal", "nosnapshot", "dual", "empty", "malformed", "failed", "mismatch"}) {
+        SCOPED_TRACE(name);
+        env("DATASET_TEST_CASE", name);
+        config.output_dir = (base / name).string();
+        const auto report = execute();
+        ASSERT_EQ(report.results.size(), 1u);
+        const auto& result = report.results.front();
+        const std::string scenario(name);
+        const bool emitted = scenario != "empty" && scenario != "malformed";
+        const bool complete = emitted && scenario != "failed" && scenario != "mismatch";
+        EXPECT_EQ(result.num_poses, emitted ? 1 : 0);
+        EXPECT_EQ(result.docking_completed, complete);
+        EXPECT_EQ(benchmark_runtime_exit_code(report), complete ? 0 : 2);
+        EXPECT_FALSE(result.success_rmsd);
+        EXPECT_EQ(fs::exists(fs::path(config.output_dir) / "TEST/completed.sha256"), complete);
+    }
+}
+
+TEST_F(DatasetRunnerEvidence, ResumeBindsAllInputsAndPreservesAnInaccurateObservation) {
+    const auto first = execute();
+    ASSERT_EQ(benchmark_runtime_exit_code(first), 0);
+    const auto& old = first.results.front();
+    ASSERT_FALSE(old.success_rmsd);
+    const auto receipt = read(out / "RUN_RECEIPT.json");
+    const auto codes = read(out / "executed_codes.txt");
+    const auto row = read(out / "TEST/result.csv");
+    ASSERT_FALSE(row.empty());
+    const auto resumed = execute();
+    ASSERT_EQ(benchmark_runtime_exit_code(resumed), 0);
+    const auto& result = resumed.results.front();
+    EXPECT_DOUBLE_EQ(result.wall_time_s, old.wall_time_s);
+    EXPECT_EQ(result.pose_sha256, old.pose_sha256);
+    EXPECT_EQ(result.native_pose_seeded, old.native_pose_seeded);
+    EXPECT_EQ(result.protocol_claim_eligible, old.protocol_claim_eligible);
+    EXPECT_EQ(read(out / "TEST/result.csv"), row);
+    config.mode = BenchmarkMode::ORACLE_CEILING;
+    EXPECT_THROW(execute(), std::runtime_error);
+    config.mode = BenchmarkMode::AUTONOMOUS;
+    env("FLEXAIDDS_RESTARTS", "2");
+    EXPECT_THROW(execute(), std::runtime_error);
+    env("FLEXAIDDS_RESTARTS", "1");
+    std::ofstream(entry.ligand_path, std::ios::app) << "changed\n";
+    EXPECT_THROW(execute(), std::runtime_error);
+    EXPECT_EQ(read(out / "RUN_RECEIPT.json"), receipt);
+    EXPECT_EQ(read(out / "executed_codes.txt"), codes);
+    EXPECT_EQ(read(out / "TEST/result.csv"), row);
+    EXPECT_EQ(read(base / "launches"), "run\n");
+}
+
+TEST_F(DatasetRunnerEvidence, RejectsForeignRowsAndChangedArtifactsBeforeAnyWrite) {
+    ASSERT_EQ(benchmark_runtime_exit_code(execute()), 0);
+    const auto receipt = read(out / "RUN_RECEIPT.json");
+    for (const auto* artifact : {"TEST/result.csv", "TEST/TEST_0.pdb", "TEST/stdout.log",
+                                 "TEST/dock_config.json", "executed_codes.txt", "observation_manifest.txt"}) {
+        SCOPED_TRACE(artifact);
+        const auto path = out / artifact;
+        const auto original = read(path);
+        ASSERT_FALSE(original.empty());
+        std::ofstream(path) << "pdb_id,native_pose_seeded,success\nOTHR,1,1\n";
+        EXPECT_THROW(execute(), std::runtime_error);
+        EXPECT_EQ(read(out / "RUN_RECEIPT.json"), receipt);
+        EXPECT_NE(read(path), original);
+        std::ofstream(path) << original;
+    }
+    EXPECT_EQ(read(base / "launches"), "run\n");
+}
+
+TEST_F(DatasetRunnerEvidence, RejectsUnreceiptedLegacyEvidenceAndDuplicateIds) {
+    fs::create_directories(out / "TEST");
+    std::ofstream(out / "TEST/result.csv") << "pdb_id,success,num_poses\nTEST,1,17\n";
+    EXPECT_THROW(execute(), std::runtime_error);
+    EXPECT_FALSE(fs::exists(out / "RUN_RECEIPT.json"));
+    EXPECT_FALSE(fs::exists(out / "executed_codes.txt"));
+    DatasetRunner runner((base / "cache").string());
+    auto other = entry;
+    other.pdb_id = "test";
+    EXPECT_THROW(runner.run({entry, other}, config), std::invalid_argument);
+}
+
+TEST_F(DatasetRunnerEvidence, BlockedCsvCannotCertifyCompletionOrResume) {
+    env("DATASET_TEST_CASE", "blockcsv");
+    const auto report = execute();
+    const auto& result = report.results.front();
+    EXPECT_EQ(result.docking_exit_code, 0);
+    EXPECT_TRUE(result.docking_completed);
+    EXPECT_TRUE(result.evidence_write_failed);
+    EXPECT_FALSE(result.claim_ready);
+    EXPECT_EQ(benchmark_runtime_exit_code(report), 2);
+    EXPECT_FALSE(fs::exists(out / "TEST/completed.sha256"));
+    env("DATASET_TEST_CASE", "normal");
+    EXPECT_EQ(benchmark_runtime_exit_code(execute()), 0);
+    EXPECT_EQ(read(base / "launches"), "run\nrun\n");
+}
+
+TEST_F(DatasetRunnerEvidence, GrandPartitionFollowsTheElectedRestartOrRemainsUnavailable) {
+    env("FLEXAIDDS_RESTARTS", "2");
+    for (const auto* name : {"normal", "nogrand"}) {
+        config.output_dir = (base / name).string();
+        env("DATASET_TEST_CASE", name);
+        const auto report = execute();
+        ASSERT_EQ(benchmark_runtime_exit_code(report), 0);
+        const auto& result = report.results.front();
+        EXPECT_EQ(result.num_poses, 2);
+        EXPECT_EQ(result.elected_restart, 1);
+        EXPECT_EQ(result.thermo_restart, 1);
+        EXPECT_FLOAT_EQ(result.search_entropy_proxy, 1);
+        EXPECT_EQ(result.has_ensemble_log_Z, std::string(name) == "normal");
+        if (result.has_ensemble_log_Z) EXPECT_DOUBLE_EQ(result.ensemble_log_Z, 0);
+    }
+}
+}  // namespace
+#endif

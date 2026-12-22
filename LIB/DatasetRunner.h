@@ -220,6 +220,7 @@ struct DockingResult {
     // started or a timeout; the retained child log distinguishes those causes.
     int   docking_exit_code{-1};
     bool  docking_completed{false};
+    bool  evidence_write_failed{false};  // independent of the child process exit
     std::string matrix_md5;          // actual selected matrix input, not an expected default
     double wall_time_s{0.0};          // docking wall time
     // ── Success gates (fixed semantics; never remapped by env) ────────────
@@ -467,7 +468,7 @@ inline int benchmark_runtime_exit_code(const BenchmarkReport& report,
         report.results.size() != static_cast<size_t>(report.total_systems)) return 2;
     for (const auto& result : report.results) {
         if (!result.docking_completed || result.docking_exit_code != 0 ||
-            result.num_poses <= 0 || result.stuck) return 2;
+            result.num_poses <= 0 || result.stuck || result.evidence_write_failed) return 2;
     }
     return 0;
 }
@@ -512,8 +513,7 @@ struct DockingConfig {
     std::string gpu_backend{"cuda"};  // "cuda" or "metal"
     std::string output_dir{"."};
     std::string clustering_algorithm{"CF"}; // "CF", "FO" (FastOPTICS), or "DP" (DensityPeak)
-    /// When true (default), skip targets whose output directory already contains
-    /// at least one clustered pose PDB and a non-empty stdout.log.
+    /// Reuse only matching, verified completed attempts, including inaccurate poses.
     bool   skip_completed{true};
     /// Per-job timeout in seconds. 0 = no timeout (block indefinitely).
     /// Default 3600 s (1 h) — covers 8 min/complex with generous headroom.
