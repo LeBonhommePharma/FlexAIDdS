@@ -16,12 +16,15 @@ namespace target {
 MultiSiteGPF::MultiSiteGPF(double temperature_K)
     : T_(temperature_K)
 {
+    if (!std::isfinite(temperature_K) || temperature_K <= 0.0)
+        throw std::invalid_argument("MultiSiteGPF: temperature must be finite and > 0");
 }
 
 // ── Site management ────────────────────────────────────────────────────
 
 int MultiSiteGPF::add_site(const std::string& site_name)
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     if (site_name_to_idx_.count(site_name))
         throw std::invalid_argument("Site '" + site_name + "' already registered");
 
@@ -41,23 +44,27 @@ int MultiSiteGPF::add_site(const std::string& site_name)
 
 int MultiSiteGPF::num_sites() const
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     return static_cast<int>(sites_.size());
 }
 
 int MultiSiteGPF::site_index(const std::string& name) const
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     auto it = site_name_to_idx_.find(name);
     return (it != site_name_to_idx_.end()) ? it->second : -1;
 }
 
 GrandPartitionFunction& MultiSiteGPF::site(int idx)
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     validate_site_idx(idx);
     return *sites_[idx];
 }
 
 const GrandPartitionFunction& MultiSiteGPF::site(int idx) const
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     validate_site_idx(idx);
     return *sites_[idx];
 }
@@ -67,6 +74,7 @@ const GrandPartitionFunction& MultiSiteGPF::site(int idx) const
 void MultiSiteGPF::add_ligand(int site_idx, const std::string& ligand_name,
                                double log_Z, double concentration_M)
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     validate_site_idx(site_idx);
     sites_[site_idx]->add_ligand(ligand_name, log_Z, concentration_M);
 }
@@ -75,31 +83,34 @@ void MultiSiteGPF::add_ligand(const std::string& site_name,
                                const std::string& ligand_name,
                                double log_Z, double concentration_M)
 {
-    int idx = site_index(site_name);
-    if (idx < 0)
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
+    auto it = site_name_to_idx_.find(site_name);
+    if (it == site_name_to_idx_.end())
         throw std::invalid_argument("Site '" + site_name + "' not found");
-    add_ligand(idx, ligand_name, log_Z, concentration_M);
+    sites_[it->second]->add_ligand(ligand_name, log_Z, concentration_M);
 }
 
 // ── Cooperativity ──────────────────────────────────────────────────────
 
 void MultiSiteGPF::set_cooperativity(int site_a, int site_b, double omega)
 {
-    if (omega <= 0.0)
-        throw std::invalid_argument("Cooperativity factor must be positive");
-    validate_site_idx(site_a);
-    validate_site_idx(site_b);
+    if (!std::isfinite(omega) || omega < 0.0)
+        throw std::invalid_argument("Cooperativity factor must be finite and >= 0");
+    if (site_a == site_b)
+        throw std::invalid_argument("Self-cooperativity cannot be modified (must stay 1.0)");
 
     std::lock_guard<std::mutex> lock(coupling_mtx_);
+    validate_site_idx(site_a);
+    validate_site_idx(site_b);
     coupling_[site_a][site_b] = omega;
     coupling_[site_b][site_a] = omega;  // symmetric
 }
 
 double MultiSiteGPF::cooperativity(int site_a, int site_b) const
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     validate_site_idx(site_a);
     validate_site_idx(site_b);
-    std::lock_guard<std::mutex> lock(coupling_mtx_);
     return coupling_[site_a][site_b];
 }
 
@@ -207,10 +218,29 @@ CoupledMarginals solve_exact_multisite(
         mask_log_w.reserve(n_masks);
         std::vector<std::vector<double>> occ_terms(static_cast<std::size_t>(k));
 
+        // Precompute pairwise log(ω) and strict steric exclusion (ω == 0) once per component.
+        const std::size_t kk = static_cast<std::size_t>(k) * static_cast<std::size_t>(k);
+        std::vector<double> log_omega(kk, 0.0);
+        std::vector<bool> forbidden(kk, false);
+        for (int i = 0; i < k; ++i) {
+            const std::size_t si = static_cast<std::size_t>(comp[static_cast<std::size_t>(i)]);
+            for (int j = i + 1; j < k; ++j) {
+                const std::size_t sj = static_cast<std::size_t>(comp[static_cast<std::size_t>(j)]);
+                const double omega = coupling[si][sj];
+                const std::size_t flat = static_cast<std::size_t>(i) * static_cast<std::size_t>(k)
+                                       + static_cast<std::size_t>(j);
+                if (omega == 0.0) {
+                    forbidden[flat] = true;
+                } else {
+                    log_omega[flat] = std::log(omega);
+                }
+            }
+        }
+
         for (std::size_t mask = 0; mask < n_masks; ++mask) {
             double lw = 0.0;
             bool possible = true;
-            for (int i = 0; i < k; ++i) {
+            for (int i = 0; i < k && possible; ++i) {
                 if (!(mask & (static_cast<std::size_t>(1u) << i))) continue;
                 const double lb = log_B[static_cast<std::size_t>(comp[static_cast<std::size_t>(i)])];
                 if (!std::isfinite(lb)) {
@@ -218,11 +248,15 @@ CoupledMarginals solve_exact_multisite(
                     break;
                 }
                 lw += lb;
+                const std::size_t row = static_cast<std::size_t>(i) * static_cast<std::size_t>(k);
                 for (int j = i + 1; j < k; ++j) {
                     if (!(mask & (static_cast<std::size_t>(1u) << j))) continue;
-                    const double omega = coupling[static_cast<std::size_t>(comp[static_cast<std::size_t>(i)])]
-                                                 [static_cast<std::size_t>(comp[static_cast<std::size_t>(j)])];
-                    lw += std::log(omega);
+                    const std::size_t flat = row + static_cast<std::size_t>(j);
+                    if (forbidden[flat]) {
+                        possible = false;
+                        break;
+                    }
+                    lw += log_omega[flat];
                 }
             }
             if (!possible) continue;
@@ -255,13 +289,9 @@ CoupledMarginals solve_exact_multisite(
 
 double MultiSiteGPF::log_Xi() const
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     if (sites_.empty()) return 0.0;
-    std::vector<std::vector<double>> coupling_copy;
-    {
-        std::lock_guard<std::mutex> lock(coupling_mtx_);
-        coupling_copy = coupling_;
-    }
-    return solve_exact_multisite(sites_, coupling_copy).log_xi_total;
+    return solve_exact_multisite(sites_, coupling_).log_xi_total;
 }
 
 double MultiSiteGPF::empty_probability() const
@@ -272,17 +302,12 @@ double MultiSiteGPF::empty_probability() const
 double MultiSiteGPF::binding_probability(int site_idx,
                                           const std::string& ligand_name) const
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     validate_site_idx(site_idx);
-
-    std::vector<std::vector<double>> coupling_copy;
-    {
-        std::lock_guard<std::mutex> lock(coupling_mtx_);
-        coupling_copy = coupling_;
-    }
 
     // Use a single consistent site-weight snapshot for both Ξ/occupancy and
     // the conditional ligand probability p(ligand i | site s occupied).
-    const CoupledMarginals solved = solve_exact_multisite(sites_, coupling_copy);
+    const CoupledMarginals solved = solve_exact_multisite(sites_, coupling_);
     const auto s_idx = static_cast<std::size_t>(site_idx);
 
     bool found = false;
@@ -309,14 +334,10 @@ double MultiSiteGPF::binding_probability(int site_idx,
 
 double MultiSiteGPF::site_occupancy(int site_idx) const
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     validate_site_idx(site_idx);
-    std::vector<std::vector<double>> coupling_copy;
-    {
-        std::lock_guard<std::mutex> lock(coupling_mtx_);
-        coupling_copy = coupling_;
-    }
     const double log_occ =
-        solve_exact_multisite(sites_, coupling_copy).log_occ_prob[static_cast<std::size_t>(site_idx)];
+        solve_exact_multisite(sites_, coupling_).log_occ_prob[static_cast<std::size_t>(site_idx)];
     if (!std::isfinite(log_occ)) return 0.0;
     return std::clamp(std::exp(log_occ), 0.0, 1.0);
 }
@@ -325,6 +346,7 @@ double MultiSiteGPF::selectivity(int site_idx,
                                   const std::string& a,
                                   const std::string& b) const
 {
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
     validate_site_idx(site_idx);
     return sites_[site_idx]->selectivity(a, b);
 }
@@ -334,42 +356,75 @@ double MultiSiteGPF::selectivity(int site_idx,
 std::vector<MultiSiteGPF::CrossSiteSelectivity>
 MultiSiteGPF::cross_site_analysis() const
 {
-    // Collect all ligand names across all sites
-    std::unordered_map<std::string, std::vector<int>> ligand_sites;
-    for (int s = 0; s < num_sites(); ++s) {
-        for (const auto& [name, log_Z] : sites_[s]->all_log_Z()) {
-            ligand_sites[name].push_back(s);
+    std::lock_guard<std::mutex> lock(coupling_mtx_);
+    const int n = static_cast<int>(sites_.size());
+    if (n == 0) return {};
+
+    // Solve the coupled multi-site system once for all ligands and sites.
+    const CoupledMarginals solved = solve_exact_multisite(sites_, coupling_);
+
+    // Collect per-ligand (site_idx, log_zZ) entries from the same snapshot.
+    std::unordered_map<std::string, std::vector<std::pair<int, double>>> ligand_sites;
+    for (int s = 0; s < n; ++s) {
+        for (const auto& [name, lzz] : solved.site_entries[static_cast<std::size_t>(s)]) {
+            ligand_sites[name].emplace_back(s, lzz);
         }
     }
 
     std::vector<CrossSiteSelectivity> results;
+    results.reserve(ligand_sites.size());
     for (const auto& [ligand_name, site_list] : ligand_sites) {
         if (site_list.empty()) continue;
         CrossSiteSelectivity css;
         css.ligand_name = ligand_name;
         css.best_site_idx = -1;
-        css.site_probabilities.resize(num_sites(), 0.0);
+        css.site_probabilities.assign(static_cast<std::size_t>(n), 0.0);
 
+        double best_log_p = kNegInf;
+        double second_best_log_p = kNegInf;
         double best_prob = -1.0;
-        for (int s : site_list) {
-            double p = binding_probability(s, ligand_name);
-            css.site_probabilities[s] = p;
-            if (p > best_prob) {
-                best_prob = p;
+        double second_best_prob = -1.0;
+
+        for (const auto& [s, log_zZ] : site_list) {
+            const auto s_idx = static_cast<std::size_t>(s);
+            const double log_occ = solved.log_occ_prob[s_idx];
+            const double log_B   = solved.log_B[s_idx];
+
+            double log_p = kNegInf;
+            double p = 0.0;
+            if (std::isfinite(log_occ) && std::isfinite(log_B) && std::isfinite(log_zZ)) {
+                log_p = log_occ + (log_zZ - log_B);
+                p = std::clamp(std::exp(log_p), 0.0, 1.0);
+            }
+            css.site_probabilities[s_idx] = p;
+
+            if (css.best_site_idx < 0 || log_p > best_log_p) {
+                second_best_log_p = best_log_p;
+                second_best_prob  = best_prob;
+                best_log_p = log_p;
+                best_prob  = p;
                 css.best_site_idx = s;
+            } else if (log_p > second_best_log_p) {
+                second_best_log_p = log_p;
+                second_best_prob  = p;
             }
         }
 
-        // Compute selectivity vs next-best site (not worst site).
-        double second_best_prob = 0.0;
-        for (int s : site_list) {
-            if (s == css.best_site_idx) continue;
-            if (css.site_probabilities[s] > second_best_prob) {
-                second_best_prob = css.site_probabilities[s];
-            }
+        // Compute selectivity vs next-best site in log-space when exp() underflows.
+        if (site_list.size() < 2) {
+            css.best_site_selectivity = 0.0;
+        } else if (second_best_prob > 0.0) {
+            css.best_site_selectivity = best_prob / second_best_prob;
+        } else if (std::isfinite(best_log_p) && std::isfinite(second_best_log_p)) {
+            const double log_ratio = best_log_p - second_best_log_p;
+            css.best_site_selectivity = (log_ratio > 709.78)
+                ? std::numeric_limits<double>::infinity()
+                : std::exp(log_ratio);
+        } else if (best_prob > 0.0 || std::isfinite(best_log_p)) {
+            css.best_site_selectivity = std::numeric_limits<double>::infinity();
+        } else {
+            css.best_site_selectivity = 0.0;
         }
-        css.best_site_selectivity =
-            (second_best_prob > 0.0) ? (best_prob / second_best_prob) : 0.0;
 
         results.push_back(std::move(css));
     }
