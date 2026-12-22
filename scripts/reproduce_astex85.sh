@@ -8,7 +8,7 @@
 #
 #       bash scripts/reproduce_astex85.sh
 #
-#   Default arm = METHODOLOGY.md §3 autonomous / docking power:
+#   Default arm = METHODOLOGY.md §3 known-site redocking / docking power:
 #     FLEXAIDDS_SEED_ELITISM=0
 #     FLEXAIDDS_NATIVE_SEED_FRAC=0
 #   NATIVE_SEED_FRAC is a dead knob on today's DatasetRunner path (always emits
@@ -20,7 +20,7 @@
 #     Sets SEED_ELITISM=1 and NATIVE_SEED_FRAC=0.90 and prints
 #     "ORACLE CEILING — not docking power". Do not cite that arm as S1.
 #       bash scripts/reproduce_astex85.sh --dry-run
-#     Writes RUN_RECEIPT.json via scripts/blind_astex85_receipt_protocol.py
+#     Writes LAUNCH_RECEIPT.json via scripts/blind_astex85_receipt_protocol.py
 #     and exits. Does not launch the 85-target dock.
 #     A success % is printed only by that protocol's `claim` subcommand,
 #     which refuses without a receipt.
@@ -31,7 +31,7 @@
 #   N_denominator=85.
 #
 #   The script builds the LTO-optimised FlexAIDdS binary and benchmark runner
-#   from the current git HEAD, writes a machine-stamped provenance.json that
+#   from the current git HEAD, writes a machine-stamped launch_provenance.json that
 #   matches the arm actually run, and prints a summary table.
 # SUPPORTED PLATFORMS
 #   macOS 13+  (Apple Silicon or Intel, AppleClang ≥ 16 / Xcode 16)
@@ -55,16 +55,10 @@
 #   Build adds ~5–10 minutes before docking starts.
 #
 # OUTPUTS
-#   $FLEXAIDDS_ICLOUD/results/working/reproduce_astex85_.../   (preferred when FLEXAIDDS_ICLOUD set)
-#   or ~/FlexAIDdS_reviewer_benchmark/
-#     provenance.json                 ← machine stamp + env snapshot
-#     astex_crossdock_85_results.csv  ← per-target scores + RMSD
-#     astex_crossdock_85_report.md    ← publication-format summary table
-#     astex_crossdock_85_summary.csv  ← top-line metrics
-#     stdout.log / stderr.log         ← full run transcript
-#     <PDB>/                          ← per-target pose files
-#   NOTE: Active writes target working/ subdir; finalize to archived/ via safe_archive_to_icoud.py
-#   (protects against iCloud Drive sync risks: delays, placeholders, conflicted copies).
+#   A fresh local campaign under $FLEXAIDDS_LOCAL_ROOT/campaigns.
+#   LAUNCH_RECEIPT.json and launch_provenance.json describe this wrapper.
+#   RUN_RECEIPT.json, provenance.json and target evidence belong to the runner.
+#   Optional archival runs after execution.
 #
 # HISTORICAL REFERENCE (commit 8196829) — WITHDRAWN, not a script target
 #   Former 94.1% (80/85) was produced with SEED_ELITISM=1 and
@@ -90,19 +84,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # ── Configuration ─────────────────────────────────────────────────────────────
-# Prefer iCloud Drive for results/logs/benchmark outputs (via FLEXAIDDS_ICLOUD).
-# For active reproduction run, use a timestamped subdir under results/working/
-# (safer than safe: isolates in-progress writes from iCloud sync conflicts/lag).
-# After success, the script already calls safe_archive_to_icoud.py into /archived/
-# if FLEXAIDDS_ICLOUD is set. Full compatibility with overrides.
-# iCloud comment: writes under working/ recommended; use safe_archive for finals
-# to avoid sync races (see safe_archive_to_icoud.py for verified copy + manifest).
-if [[ -n "${FLEXAIDDS_ICLOUD:-}" ]]; then
-    TS_R=$(date +%Y%m%d_%H%M%S)
-    OUTPUT_DIR="${FLEXAIDDS_ICLOUD}/results/working/reproduce_astex85_${TS_R}"
-else
-    OUTPUT_DIR="${HOME}/FlexAIDdS_reviewer_benchmark"
-fi
+# Keep live work local. Use a fresh namespace so that generating the input
+# pairs and opening transcript files cannot truncate an older observation.
+LOCAL_ROOT="${FLEXAIDDS_LOCAL_ROOT:-$HOME/flexaidds_results}"
+OUTPUT_DIR="${LOCAL_ROOT}/campaigns/reproduce_astex85_$(date -u +%Y%m%d_%H%M%S)_$$"
 BUILD_DIR="${REPO_ROOT}/build_reproduce"
 ASTEX_DIR="${REPO_ROOT}/benchmarks/astex_diverse/astex_diverse"
 DATASETS_DIR="${REPO_ROOT}/benchmarks/datasets"
@@ -133,21 +118,23 @@ for arg in "$@"; do
     esac
 done
 
-# Default = METHODOLOGY.md §3 autonomous / blind. Comments-only is not enough:
-# these assignments are what get exported and written to provenance.json.
+# Default = METHODOLOGY.md §3 known-site redocking / blind. Comments-only is not enough:
+# these assignments are what get exported and written to launch_provenance.json.
 SEED_ELITISM=0
 NATIVE_SEED_FRAC=0
 ARM_LABEL=blind
+RUN_MODE=defined-cleft-redock
 CLAIM_VALIDITY=blind
 if [[ "${ORACLE_CEILING}" -eq 1 ]]; then
     SEED_ELITISM=1
     NATIVE_SEED_FRAC=0.90
     ARM_LABEL=oracle_ceiling
+    RUN_MODE=oracle-ceiling
     CLAIM_VALIDITY=oracle_ceiling_not_docking_power
 fi
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
-    OUTPUT_DIR="${FLEXAIDDS_DRYRUN_OUT:-${TMPDIR:-/tmp}/flexaidds_astex85_dryrun}"
+    OUTPUT_DIR="${FLEXAIDDS_DRYRUN_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/flexaidds_astex85_dryrun.XXXXXX")}"
     mkdir -p "${OUTPUT_DIR}"
     EMIT_ARGS=(emit --out "${OUTPUT_DIR}" --dry-run
         --git-commit "$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -156,7 +143,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
         EMIT_ARGS+=(--oracle-ceiling)
     fi
     python3 "${REPO_ROOT}/scripts/blind_astex85_receipt_protocol.py" "${EMIT_ARGS[@]}"
-    ok "dry-run: RUN_RECEIPT written to ${OUTPUT_DIR}; not launching 85-target dock"
+    ok "dry-run: LAUNCH_RECEIPT written to ${OUTPUT_DIR}; not launching 85-target dock"
     ok "dry-run: docs/ASTEX_CLAIM_RECEIPT.md placeholders stay UNSET (no invented rates)"
     exit 0
 fi
@@ -171,7 +158,7 @@ if [[ "${ORACLE_CEILING}" -eq 1 ]]; then
     warn "SEED_ELITISM=1 injects _INI.pdb. NATIVE_SEED_FRAC=${NATIVE_SEED_FRAC} is a dead knob on DatasetRunner (seed_fraction is always 0.0)."
     warn "Do not cite this arm as S1 / docking power."
 else
-    info "Arm: blind (SEED_ELITISM=0 NATIVE_SEED_FRAC=0). METHODOLOGY.md §3 autonomous."
+    info "Arm: blind (SEED_ELITISM=0 NATIVE_SEED_FRAC=0). METHODOLOGY.md §3 known-site redocking."
 fi
 
 if [[ "$(uname)" == "MINGW"* ]] || [[ "$(uname)" == "CYGWIN"* ]] || \
@@ -375,7 +362,8 @@ fi
 banner "Step 4 — Generating benchmark pair list"
 
 JSON_OUT="${OUTPUT_DIR}/benchmark_astex85_reviewer.json"
-mkdir -p "${OUTPUT_DIR}"
+mkdir -p "${LOCAL_ROOT}/campaigns"
+mkdir "${OUTPUT_DIR}" || die "Use a fresh output directory"
 
 python3 - "${ASTEX_DIR}" "${JSON_OUT}" <<'PYEOF'
 import json, os, sys
@@ -440,11 +428,11 @@ fi
 ok "Generated ${PAIR_COUNT}-pair benchmark JSON: ${JSON_OUT}"
 
 # =============================================================================
-# STEP 5 — Write provenance.json
+# STEP 5 — Write launch_provenance.json
 # =============================================================================
 banner "Step 5 — Writing provenance"
 
-PROV_FILE="${OUTPUT_DIR}/provenance.json"
+PROV_FILE="${OUTPUT_DIR}/launch_provenance.json"
 TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 python3 - <<PYEOF
@@ -506,7 +494,7 @@ if [[ "${ORACLE_CEILING}" -eq 1 ]]; then
     RECEIPT_ARGS+=(--oracle-ceiling)
 fi
 python3 "${REPO_ROOT}/scripts/blind_astex85_receipt_protocol.py" "${RECEIPT_ARGS[@]}"
-ok "RUN_RECEIPT written: ${OUTPUT_DIR}/RUN_RECEIPT.json"
+ok "Launch metadata written to ${OUTPUT_DIR}/LAUNCH_RECEIPT.json"
 
 # =============================================================================
 # STEP 6 — Run benchmark
@@ -519,7 +507,7 @@ printf "    7 restarts, SEED_ELITISM=%s  NATIVE_SEED_FRAC=%s\n" "${SEED_ELITISM}
 if [[ "${ORACLE_CEILING}" -eq 1 ]]; then
     printf "    ${YLW}ORACLE CEILING — not docking power${RST}\n"
 else
-    printf "    blind / METHODOLOGY.md §3 autonomous (not an oracle ceiling)\n"
+    printf "    blind / METHODOLOGY.md §3 known-site redocking (not an oracle ceiling)\n"
 fi
 printf "    %s workers × %s OMP threads\n" "${BENCH_THREADS}" "${OMP_PER_WORKER}"
 printf "\n  This will take approximately 45–60 minutes on Apple M-series.\n"
@@ -556,7 +544,9 @@ export FLEXAIDDS_PRIORITY_TARGETS=1HNN,1N2V,1TW6
 
 TSTART="$(date +%s)"
 
+cd "${REPO_ROOT}"
 "${BENCHMARK_BIN}" \
+    --mode "${RUN_MODE}" \
     --benchmark "crossdock_json:${JSON_OUT}" \
     --output    "${OUTPUT_DIR}" \
     --threads   "${BENCH_THREADS}" \
@@ -585,14 +575,14 @@ if [[ ! -f "${OUTPUT_DIR}/RUN_RECEIPT.json" ]]; then
     die "No RUN_RECEIPT.json in ${OUTPUT_DIR} — refusing to print a success %."
 fi
 
-info "Receipt-gated S1 (scripts/blind_astex85_receipt_protocol.py claim):"
-if ! python3 "${REPO_ROOT}/scripts/blind_astex85_receipt_protocol.py" claim --dir "${OUTPUT_DIR}"; then
+info "Receipt-gated S1 diagnostic (scripts/blind_astex85_receipt_protocol.py claim)"
+if [[ "${ORACLE_CEILING}" -eq 0 ]] && ! python3 "${REPO_ROOT}/scripts/blind_astex85_receipt_protocol.py" claim --dir "${OUTPUT_DIR}"; then
     die "Refusing to print a success %. Blind receipt/CSV gates failed (see above)."
 fi
 
 python3 - "${RESULTS_CSV}" "${PROV_FILE}" \
     "${OUTPUT_DIR}" "${ARM_LABEL}" <<'PYEOF'
-import csv, sys
+import csv, math, sys
 from pathlib import Path
 
 results_csv = Path(sys.argv[1])
@@ -603,14 +593,7 @@ N_DENOM = 85
 
 rows = list(csv.DictReader(results_csv.open()))
 
-def pick_rmsd(r):
-    hung = (r.get("rmsd_hungarian") or "").strip()
-    xtal = (r.get("rmsd_to_crystal") or "").strip()
-    if hung:
-        return float(hung), "rmsd_hungarian"
-    if xtal:
-        return float(xtal), "rmsd_to_crystal"
-    return 9999.0, "missing"
+from scripts.blind_astex85_receipt_protocol import pick_rank0_rmsd as pick_rmsd
 
 picked = [pick_rmsd(r) for r in rows]
 instruments = sorted({name for _, name in picked})
@@ -618,7 +601,7 @@ instrument = ",".join(instruments) if instruments else "missing"
 
 def succ_pair(pair):
     value, name = pair
-    return name != "missing" and value <= 2.0
+    return name != "missing" and math.isfinite(value) and 0.0 <= value <= 2.0
 
 success  = [r for r, p in zip(rows, picked) if succ_pair(p)]
 near     = [r for r, p in zip(rows, picked) if not succ_pair(p) and p[0] < 2.5]
@@ -628,9 +611,9 @@ n_ok     = len(success)
 rate     = 100.0 * n_ok / N_DENOM
 
 rmsds    = [p[0] for p in picked if p[1] != "missing"]
-mean_r   = sum(rmsds) / len(rmsds) if rmsds else 0.0
+mean_r   = sum(rmsds) / len(rmsds) if rmsds else float("nan")
 srt      = sorted(rmsds)
-median_r = srt[len(srt)//2] if srt else 0.0
+median_r = srt[len(srt)//2] if srt else float("nan")
 
 wall_times = []
 for r in rows:
@@ -650,15 +633,16 @@ if arm_label == "oracle_ceiling":
     print(f"\n  {YLW}ORACLE CEILING — not docking power{RST}")
     print(f"  {YLW}SEED_ELITISM=1 injects _INI.pdb. Do not cite this arm as S1.{RST}")
 else:
-    print(f"\n  Arm: {arm_label} (METHODOLOGY.md §3 autonomous). Not compared to 80/85.")
+    print(f"\n  Arm: {arm_label} (METHODOLOGY.md §3 known-site redocking). Not compared to 80/85.")
 
 print(f"\n  {'Metric':<40} {'Observed':>12}")
 print(f"  {'─'*40} {'─'*12}")
 print(f"  {'Rows in CSV':<40} {n_rows:>12}")
 print(f"  {'N_denominator':<40} {N_DENOM:>12}")
 print(f"  {'RMSD instrument':<40} {instrument:>12}")
-print(f"  {'Successful (rank-0 RMSD <= 2.0 Å)':<40} {n_ok:>12}")
-print(f"  {'S1 percent':<40} {'(see claim line above)':>12}")
+print(f"  {'Rank-0 RMSD <= 2.0 Å (diagnostic)':<40} {n_ok:>12}")
+if arm_label == "blind":
+    print(f"  {'S1 percent':<40} {'(see claim line above)':>12}")
 print(f"  {'Mean RMSD (Å)':<40} {mean_r:>12.2f}")
 print(f"  {'Median RMSD (Å)':<40} {median_r:>12.2f}")
 if wall_times:

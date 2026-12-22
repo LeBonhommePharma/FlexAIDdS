@@ -3,7 +3,7 @@
 #
 # Only copies:
 #   - */result.csv (completed targets)
-#   - RUN_RECEIPT.json, provenance.json
+#   - Runner and launch receipts, provenance, roster and observation manifest
 #   - elected* / summary* if present (small)
 # Never recursive pose dumps by default (use --with-poses).
 # Uses rsync with timeouts; never `find` over CloudDocs trees.
@@ -31,7 +31,7 @@ done
 LOCAL="${C0_CLAIM_LOCAL_OUT}"
 REMOTE="${C0_CLAIM_ICLOUD_OUT}"
 STAMP_DIR="${C0_CLAIM_LOCAL_LOGDIR}"
-mkdir -p "$STAMP_DIR" "$REMOTE" 2>/dev/null || true
+if (( ! DRY )); then mkdir -p "$STAMP_DIR" "$REMOTE" 2>/dev/null || true; fi
 
 if [[ ! -d "$LOCAL" ]]; then
   echo "NO_LOCAL: $LOCAL"
@@ -81,7 +81,8 @@ run_rsync() {
 }
 
 # Root thin files
-for name in RUN_RECEIPT.json provenance.json; do
+for name in RUN_RECEIPT.json LAUNCH_RECEIPT.json provenance.json launch_provenance.json \
+            executed_codes.txt observation_manifest.txt; do
   if [[ -f "$LOCAL/$name" ]]; then
     run_rsync "$LOCAL/$name" "$REMOTE/$name"
   fi
@@ -97,10 +98,10 @@ for rc in "$LOCAL"/*/result.csv; do
   case "$tid" in
     *_incomplete_*|backup_*|.*) continue ;;
   esac
-  mkdir -p "$REMOTE/$tid" 2>/dev/null || true
+  if (( ! DRY )); then mkdir -p "$REMOTE/$tid" 2>/dev/null || true; fi
   run_rsync "$rc" "$REMOTE/$tid/result.csv"
   # thin optional files
-  for extra in summary.csv elected.pdb elected_pose.pdb S1.pdb result.json; do
+  for extra in attempts.csv completed.sha256 summary.csv elected.pdb elected_pose.pdb S1.pdb result.json; do
     if [[ -f "$tdir/$extra" ]]; then
       run_rsync "$tdir/$extra" "$REMOTE/$tid/$extra"
     fi
@@ -112,6 +113,11 @@ for rc in "$LOCAL"/*/result.csv; do
   fi
   synced=$((synced + 1))
 done
+
+if (( DRY )); then
+  echo "DRY: targets=$synced"
+  exit 0
+fi
 
 # Status stamp (local + thin iCloud)
 status_local="$STAMP_DIR/last_sync_status.txt"

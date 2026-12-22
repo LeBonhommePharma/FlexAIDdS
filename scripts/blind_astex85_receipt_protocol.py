@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Receipt-gated blind Astex-85 republish protocol (Wave 4).
 
-This is the protocol, not the 85-target run. It can emit a RUN_RECEIPT for a
-blind campaign and must refuse to print a success percentage without a receipt.
+The launcher owns LAUNCH_RECEIPT.json. Only the runner writes RUN_RECEIPT.json.
+The rank-0 diagnostic requires both records and a matching frozen roster.
+Legacy blind receipts are still readable.
 
 Pins (METHODOLOGY.md §0 / §3; Wave 4 handoff):
   - N = 85
@@ -10,7 +11,7 @@ Pins (METHODOLOGY.md §0 / §3; Wave 4 handoff):
   - seed_echo = 0
   - matrix MD5 = 9dc93717dfed0698006d88dd6a9627bc (MC_st0r5.2_6.dat; 9dc9)
   - default SEED_ELITISM = 0, NATIVE_SEED_FRAC = 0
-  - claim success = rank-0 in-place RMSD <= 2.0 Å
+  - diagnostic only = rank-0 in-place RMSD <= 2.0 Å
 
 Do not launch docking from this script. Use --dry-run / emit / claim only.
 
@@ -21,12 +22,21 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
+import os
+import re
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-ROOT = Path(__file__).resolve().parents[1]
+try:
+    from scripts.aggregate_claim_metrics import load_rows_from_csv, load_target_manifest
+    from scripts.icloud_safe_io import safe_read_bytes
+except ModuleNotFoundError:  # Direct invocation from the scripts directory
+    from aggregate_claim_metrics import load_rows_from_csv, load_target_manifest
+    from icloud_safe_io import safe_read_bytes
 
 N_TARGETS = 85
 MATRIX_MD5_PIN = "9dc93717dfed0698006d88dd6a9627bc"
@@ -71,24 +81,54 @@ def default_blind_receipt(**overrides: Any) -> dict[str, Any]:
     }
     rec.update(overrides)
     rec["inert_note"] = (
-        "Receipt does not authorise a success % until result.csv is present "
-        "and validate_blind_receipt() returns no errors."
+        "Launch metadata alone is insufficient for the rank-0 diagnostic. "
+        "A matching runner receipt and the frozen target roster are required."
     )
     return rec
 
 
-def _as_int(value: Any, default: int = -1) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+def _read_object(path: Path) -> dict[str, Any]:
+    raw = safe_read_bytes(path)
+    if raw is None:
+        raise OSError(f"missing or unreadable {path.name}")
+    record = json.loads(raw)
+    if not isinstance(record, dict):
+        raise ProtocolError(f"{path.name} must contain a JSON object")
+    return record
 
 
-def _as_float(value: Any, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
+def publish_launch(path: Path, record: Mapping[str, Any]) -> bool:
+    """Publish complete launch metadata once. A compatible retry retains the original."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.name == "LAUNCH_RECEIPT.json" and not path.exists():
+        if any((path.parent / name).exists() for name in ("RUN_RECEIPT.json", "provenance.json")):
+            raise ProtocolError("Existing run has no launch receipt. Use a fresh output directory.")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as tmp:
+        tmp_path = Path(tmp.name)
+        try:
+            json.dump(record, tmp, indent=2, allow_nan=False)
+            tmp.write("\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            try:
+                os.link(tmp_path, path)
+            except FileExistsError:
+                if path.is_symlink():
+                    raise ProtocolError(f"refusing symlink {path}")
+                original = _read_object(path)
+                current = dict(record)
+                for data in (original, current):
+                    data.pop("started_utc", None)
+                if original != current:
+                    raise ProtocolError(f"conflicting launch metadata in {path}. Use a fresh output directory.")
+                return False
+            return True
+        finally:
+            tmp_path.unlink()
+
+
+def _is_zero(value: Any) -> bool:
+    return str(value).strip() in {"0", "0.0"}
 
 
 def validate_blind_receipt(
@@ -96,40 +136,54 @@ def validate_blind_receipt(
     *,
     allow_oracle: bool = False,
 ) -> list[str]:
+    # --allow-oracle is retained for old invocations. No oracle may pass a blind gate.
     errs: list[str] = []
-    if _as_int(data.get("n_targets")) != N_TARGETS:
+    if data.get("protocol") != "blind_astex85_receipt" or data.get("dataset") != "astex_diverse":
+        errs.append("wrong_protocol_or_dataset")
+    if data.get("dry_run") is not False:
+        errs.append("dry_run_or_missing_status")
+    if data.get("arm") != "blind" or data.get("claim_validity") != "blind":
+        errs.append("non_blind_arm")
+    if data.get("n_targets") != N_TARGETS:
         errs.append(f"n_targets_not_85:got={data.get('n_targets')}")
-    if _as_int(data.get("native_pose_seeded"), 1) != 0:
+    if not _is_zero(data.get("native_pose_seeded")):
         errs.append("native_pose_seeded_not_0")
-    if _as_int(data.get("seed_echo"), 1) != 0:
+    if not _is_zero(data.get("seed_echo")):
         errs.append("seed_echo_not_0")
     md = str(data.get("matrix_md5", "")).strip().lower()
     if md != MATRIX_MD5_PIN:
         errs.append(f"matrix_md5_not_pin:got={md or 'empty'}")
-    seed_elitism = _as_int(data.get("seed_elitism"), 1)
-    native_frac = str(data.get("native_seed_frac", "")).strip()
-    if seed_elitism == 1 or native_frac in {ORACLE_NATIVE_SEED_FRAC, "0.9"}:
-        if not allow_oracle:
-            errs.append("oracle_seed_not_allowed_on_blind_claim")
-    git = str(data.get("git_commit", "")).strip()
-    if not git:
+    if not _is_zero(data.get("seed_elitism")) or not _is_zero(data.get("native_seed_frac")):
+        errs.append("nonzero_or_missing_seed_controls")
+    if str(data.get("git_commit") or "").strip().lower() in {"", "unknown"}:
         errs.append("missing_or_empty:git_commit")
-    binary_ok = any(
-        str(data.get(k, "")).strip() for k in ("binary_sha256", "binary_path")
-    )
-    if not binary_ok:
+    binary_path = str(data.get("binary_path") or "").strip()
+    if not data.get("binary_sha256") and binary_path in {"", "unspecified", "unspecified-dry-run"}:
         errs.append("missing_or_empty:binary_sha256_or_binary_path")
     return errs
 
 
 def load_receipt(path: Path) -> dict[str, Any]:
     if path.is_file():
-        return json.loads(path.read_text(encoding="utf-8"))
-    for name in ("RUN_RECEIPT.json", "provenance.json"):
-        cand = path / name
-        if cand.is_file():
-            return json.loads(cand.read_text(encoding="utf-8"))
-    raise FileNotFoundError(f"no RUN_RECEIPT.json under {path}")
+        return _read_object(path)
+    run = _read_object(path / "RUN_RECEIPT.json")
+    launch_path = path / "LAUNCH_RECEIPT.json"
+    if run.get("protocol") == "blind_astex85_receipt" and not launch_path.exists():
+        return run  # Legacy single-file metadata. Never use provenance.json alone.
+    launch = _read_object(launch_path)
+    if (run.get("schema_version") != 2 or run.get("mode") != "defined-cleft-redock"
+            or run.get("dataset") != "astex_crossdock_85" or not _is_zero(run.get("seed_elitism"))):
+        raise ProtocolError("incompatible runner protocol")
+    if not re.fullmatch(r"[0-9a-f]{64}", str(run.get("binary_sha256", ""))):
+        raise ProtocolError("missing runner binary SHA256")
+    for key in ("git_commit", "binary_sha256", "matrix_md5"):
+        if run.get(key) != launch.get(key):
+            raise ProtocolError(f"launch/runner mismatch for {key}")
+    codes = run.get("executed_codes")
+    if (not isinstance(codes, list) or not all(isinstance(code, str) for code in codes)
+            or run.get("executed_codes_count") != N_TARGETS or sorted(codes) != load_target_manifest()[0]):
+        raise ProtocolError("runner target roster mismatch")
+    return launch
 
 
 def find_results_csv(campaign_dir: Path) -> Optional[Path]:
@@ -149,14 +203,29 @@ def pick_rank0_rmsd(row: Mapping[str, str]) -> tuple[float, str]:
         raw = (row.get(key) or "").strip()
         if raw:
             try:
-                return float(raw), key
+                value = float(raw)
             except ValueError:
                 continue
+            if math.isfinite(value) and value >= 0.0:
+                return value, key
     return 9999.0, "missing"
 
 
-def s1_from_csv(csv_path: Path) -> dict[str, Any]:
-    rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
+def s1_from_csv(csv_path: Path, *, require_runtime: bool = False) -> dict[str, Any]:
+    rows = load_rows_from_csv(csv_path)
+    codes = sorted((r.get("pdb_id") or r.get("pdb") or r.get("target") or "").strip().upper()
+                   for r in rows)
+    if len(codes) != N_TARGETS or codes != load_target_manifest()[0]:
+        raise ProtocolError("CSV must contain exactly one row per frozen Astex-85 target")
+    expected = {
+        "native_pose_seeded": "0", "seed_echo": "0", "protocol_claim_eligible": "1",
+        "docking_completed": "1", "docking_exit_code": "0", "evidence_write_failed": "0",
+        "matrix_md5": MATRIX_MD5_PIN,
+    }
+    for row in rows:
+        for key, value in expected.items():
+            if (require_runtime or key in row) and row.get(key) != value:
+                raise ProtocolError(f"missing or contradictory row evidence for {key}")
     picked = [pick_rank0_rmsd(r) for r in rows]
     n_ok = sum(1 for value, name in picked if name != "missing" and value <= CLAIM_CUTOFF_A)
     return {
@@ -171,14 +240,14 @@ def s1_from_csv(csv_path: Path) -> dict[str, Any]:
 def emit_receipt(out_dir: Path, **overrides: Any) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     rec = default_blind_receipt(**overrides)
-    path = out_dir / "RUN_RECEIPT.json"
-    path.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+    path = out_dir / "LAUNCH_RECEIPT.json"
+    publish_launch(path, rec)
     return path
 
 
 def format_s1_line(stats: Mapping[str, Any]) -> str:
     return (
-        f"Observed S1 (rank-0 in-place RMSD <= {CLAIM_CUTOFF_A:.1f} Å) = "
+        f"Diagnostic S1 (rank-0 in-place RMSD <= {CLAIM_CUTOFF_A:.1f} Å) = "
         f"{stats['n_ok']}/{stats['n_denominator']} "
         f"({stats['s1_percent']:.1f}%)  instrument={stats['instrument']}"
     )
@@ -192,8 +261,8 @@ def claim_from_dir(
     """Return (exit_code, message). Never prints a % when refusing."""
     try:
         receipt = load_receipt(campaign_dir)
-    except (OSError, ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
-        return 1, f"REFUSE: no RUN_RECEIPT ({exc}). Not printing a success %."
+    except (OSError, ValueError, ProtocolError) as exc:
+        return 1, f"REFUSE: missing or invalid RUN_RECEIPT ({exc}). Not printing a success %."
 
     errs = validate_blind_receipt(receipt, allow_oracle=allow_oracle)
     if errs:
@@ -205,12 +274,10 @@ def claim_from_dir(
             "Receipt OK for a blind Astex-85 protocol, but no result.csv. "
             "Not printing a success %."
         )
-    stats = s1_from_csv(csv_path)
-    if stats["n_rows"] != N_TARGETS:
-        return 1, (
-            f"REFUSE: CSV has {stats['n_rows']} rows, need {N_TARGETS}. "
-            "Not printing a success %."
-        )
+    try:
+        stats = s1_from_csv(csv_path, require_runtime=(campaign_dir / "LAUNCH_RECEIPT.json").exists())
+    except (OSError, ValueError, csv.Error, ProtocolError) as exc:
+        return 1, f"REFUSE: invalid campaign rows ({exc})"
     return 0, format_s1_line(stats)
 
 
@@ -226,7 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    emit = sub.add_parser("emit", help="Write RUN_RECEIPT.json (no docking)")
+    emit = sub.add_parser("emit", help="Write LAUNCH_RECEIPT.json (no docking)")
     emit.add_argument("--out", type=Path, required=True)
     emit.add_argument("--git-commit", default="unknown")
     emit.add_argument("--binary-path", default="unspecified")
@@ -279,8 +346,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             print("ORACLE CEILING — not docking power", file=sys.stderr)
         else:
             refuse_oracle_defaults(0, 0)
-        path = emit_receipt(args.out.expanduser(), **overrides)
-        print(f"wrote {path}")
+        try:
+            path = emit_receipt(args.out.expanduser(), **overrides)
+        except (OSError, ValueError, ProtocolError) as exc:
+            print(f"REFUSE: {exc}", file=sys.stderr)
+            return 1
+        print(f"launch receipt: {path}")
         if args.dry_run:
             print("dry-run: receipt only; not launching an 85-target dock")
         return 0

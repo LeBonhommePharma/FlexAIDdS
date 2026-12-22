@@ -162,13 +162,25 @@ fi
 
 # ── Sol #9 fail-closed multi-session dock preflight (hold / lock / disk / stamp)
 # WORKERS=1 matches --threads 1 below. Refuses if another session holds the box.
+# Stamping overwrites bin/FlexAIDdS.stamped. On a retry, preserve the first
+# image and validate its bytes against both the requested binary and launch record.
+STAMP_ARGS=()
+PRIOR_STAMP="$OUT/bin/FlexAIDdS.stamped"
+if [[ -e "$OUT/LAUNCH_RECEIPT.json" || -e "$OUT/RUN_RECEIPT.json" || -e "$OUT/provenance.json" || -e "$PRIOR_STAMP" ]]; then
+  if [[ ! -f "$OUT/LAUNCH_RECEIPT.json" || ! -x "$PRIOR_STAMP" ]]; then
+    echo "REFUSE: incomplete or legacy C0 identity. Use a fresh output directory." >&2
+    exit 94
+  fi
+  STAMP_ARGS+=(--no-stamp)
+fi
+REQUESTED_BINARY="$BINARY"
 COORD_JSON="$(mktemp "${TMPDIR:-/tmp}/c0_coord.XXXXXX")"
 if ! python3 "$ROOT/scripts/benchmark_coord.py" preflight \
     --out "$OUT" \
     --workers 1 \
     --binary "$BINARY" \
     --owner "c0_claim_clean" \
-    --purpose "c0_claim" >"$COORD_JSON" 2>&1; then
+    --purpose "c0_claim" "${STAMP_ARGS[@]+"${STAMP_ARGS[@]}"}" >"$COORD_JSON" 2>&1; then
   echo "FAIL: Sol #9 dock preflight refused (see $COORD_JSON)" >&2
   cat "$COORD_JSON" >&2 || true
   exit 93
@@ -176,63 +188,57 @@ fi
 # Prefer stamped binary so mid-run rebuilds cannot replace the live image
 STAMPED="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('stamped_binary') or '')" "$COORD_JSON" 2>/dev/null || true)"
 LOCK_TOKEN="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('lock_token') or '')" "$COORD_JSON" 2>/dev/null || true)"
+if (( ${#STAMP_ARGS[@]} )); then
+  STAMPED="$PRIOR_STAMP"
+fi
 if [[ -n "$STAMPED" && -x "$STAMPED" ]]; then
   BINARY="$STAMPED"
   echo "Sol #9 stamped binary=$BINARY"
 fi
-if [[ -n "$LOCK_TOKEN" ]]; then
-  mkdir -p "$OUT"
-  printf '%s\n' "$LOCK_TOKEN" >"$OUT/BENCHMARK_DOCK_LOCK_TOKEN"
-fi
-cp "$COORD_JSON" "$OUT/DOCK_PREFLIGHT.json" 2>/dev/null || true
-rm -f "$COORD_JSON"
-
-# Clear stale (dead) locks so we can relaunch
-rm -f "$LOCK" "$PIDF" 2>/dev/null || true
-rm -f "${Q}/logs/C0_claim_clean.lock" "${Q}/logs/C0_claim_clean.pid" \
-      "${Q}/logs/C0_full85.lock" "${Q}/logs/C0_full85.pid" 2>/dev/null || true
-
-# Provenance receipt
-python3 - <<PY
-import hashlib, json, time, os
+# Only the linked runner may publish RUN_RECEIPT.json. Its original
+# identity must still be available when it validates previous observations.
+if ! python3 - "$ROOT/scripts" "$OUT" "$RUNNER" "$BINARY" "$DATA_DIR" "$LOGDIR" \
+  "$CAMPAIGN_ID" "$STORAGE_LABEL" "$ICLOUD_MIRROR" "$MANIFEST" "$USE_LOCAL" \
+  "$TEMP" "$POP" "$GEN" "$REQUESTED_BINARY" <<'PY'
+import time, os, sys
 from pathlib import Path
 
-def sha256(p: Path) -> str:
-    h = hashlib.sha256()
-    with p.open("rb") as f:
-        for c in iter(lambda: f.read(1 << 20), b""):
-            h.update(c)
-    return h.hexdigest()
+sys.path.insert(0, sys.argv[1])
+from blind_astex85_receipt_protocol import publish_launch
+from icloud_safe_io import safe_md5, safe_sha256
 
-out = Path(r"""$OUT""")
-runner = Path(r"""$RUNNER""")
-binary = Path(r"""$BINARY""")
-data = Path(r"""$DATA_DIR""")
+out, runner, binary, data, logdir = map(Path, sys.argv[2:7])
+campaign, storage, mirror, manifest, local, temperature, pop, gen, requested = sys.argv[7:]
 mat = data / "MC_st0r5.2_6.dat"
-if not mat.is_file():
-    mat = Path(r"""$Q""") / "data" / "MC_st0r5.2_6.dat"
+matrix_md5 = safe_md5(mat)
+binary_sha256 = safe_sha256(binary)
+runner_sha256 = safe_sha256(runner)
+if not all((matrix_md5, binary_sha256, runner_sha256)):
+    raise SystemExit("Cannot fingerprint C0 engine, runner or matrix")
+if binary_sha256 != safe_sha256(requested):
+    raise SystemExit("REFUSE: requested engine differs from the preserved C0 engine")
 receipt = {
-    "run_id": r"""$CAMPAIGN_ID""",
+    "run_id": campaign,
     "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     "output": str(out),
-    "storage": r"""$STORAGE_LABEL""",
-    "icloud_mirror": r"""$ICLOUD_MIRROR""" or None,
+    "storage": storage,
+    "icloud_mirror": mirror or None,
     "mode": "defined-cleft-redock",
-    "temperature_K": $TEMP,
-    "pop": $POP,
-    "gen": $GEN,
+    "temperature_K": int(temperature),
+    "pop": int(pop),
+    "gen": int(gen),
     "restarts": 5,
     "native_seed_frac": 0,
     "seed_elitism": 0,
     "eval_scale_dihedral": 1,
     "budget_scale": 1,
     "max_results": 50,
-    "matrix_md5": hashlib.md5(mat.read_bytes()).hexdigest() if mat.is_file() else None,
-    "binary_sha256": sha256(binary) if binary.is_file() else None,
-    "runner_sha256": sha256(runner) if runner.is_file() else None,
-    "manifest": r"""$MANIFEST""",
+    "matrix_md5": matrix_md5,
+    "binary_sha256": binary_sha256,
+    "runner_sha256": runner_sha256,
+    "manifest": manifest,
     "claim_path": True,
-    "anti_hang": bool(int("""$USE_LOCAL""")),
+    "anti_hang": bool(int(local)),
     "supersedes": "C0_full85_defined_cleft_nativeseed_forbidden (dirty EVAL_SCALE=-1 residual)",
     "env": {
         "FLEXAIDDS_EVAL_SCALE_DIHEDRAL": "1",
@@ -246,13 +252,36 @@ receipt = {
         "OMP_NUM_THREADS": "1",
     },
 }
-(out / "RUN_RECEIPT.json").write_text(json.dumps(receipt, indent=2) + "\n")
-# thin local provenance only (never block on iCloud write)
-logdir = Path(r"""$LOGDIR""")
+receipt_path = out / "LAUNCH_RECEIPT.json"
+publish_launch(receipt_path, receipt)
+# Preserve the existing local log layout. Each additional launch gets a
+# distinct log copy so that a rejected resume cannot relabel an earlier run.
 logdir.mkdir(parents=True, exist_ok=True)
-(logdir / "provenance_run_C0_claim_clean.json").write_text(json.dumps(receipt, indent=2) + "\n")
-print("wrote", out / "RUN_RECEIPT.json")
+log = logdir / "provenance_run_C0_claim_clean.json"
+if log.exists():
+    log = log.with_name(f"{log.stem}.{time.time_ns()}.json")
+publish_launch(log, receipt)
+print("launch metadata", receipt_path)
 PY
+then
+  if [[ -n "$LOCK_TOKEN" ]]; then
+    python3 "$ROOT/scripts/benchmark_coord.py" release --token "$LOCK_TOKEN" >&2 || true
+  fi
+  echo "REFUSE: could not verify C0 launch metadata (see $COORD_JSON)" >&2
+  exit 94
+fi
+
+if [[ -n "$LOCK_TOKEN" ]]; then
+  mkdir -p "$OUT"
+  printf '%s\n' "$LOCK_TOKEN" >"$OUT/BENCHMARK_DOCK_LOCK_TOKEN"
+fi
+cp "$COORD_JSON" "$OUT/DOCK_PREFLIGHT.json" 2>/dev/null || true
+rm -f "$COORD_JSON"
+
+# Clear stale (dead) locks so we can relaunch
+rm -f "$LOCK" "$PIDF" 2>/dev/null || true
+rm -f "${Q}/logs/C0_claim_clean.lock" "${Q}/logs/C0_claim_clean.pid" \
+      "${Q}/logs/C0_full85.lock" "${Q}/logs/C0_full85.pid" 2>/dev/null || true
 
 export OMP_NUM_THREADS=1
 export FLEXAIDDS_PARALLEL_RESTARTS=0
@@ -280,7 +309,7 @@ nohup caffeinate -i -s env \
   "$RUNNER" \
   --benchmark "crossdock_json:$MANIFEST" \
   --mode defined-cleft-redock \
-  --output "$OUT/" \
+  --output "${OUT%/}" \
   --threads 1 \
   --omp-threads 1 \
   --ga-population "$POP" \
