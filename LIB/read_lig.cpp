@@ -1,6 +1,11 @@
 #include "flexaid.h"
 #include "fileio.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+
 /*****************************************************************************
  * SUBROUTINE read_lig reads the ligand information from the input file 
  *****************************************************************************/
@@ -13,7 +18,7 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 	char bufnul[30];         /* dumb string to read input strings */
 	int  i,j,k,l;            /* dumb counter */
 	int  flag;               /* a simple flag */
-	char icfile[MAX_PATH__];   /* IC filename */
+	char icfile[MAX_PATH__] = {}; /* IC filename */
 	//char anam[5];          /* temporary atom name */
 	char rnam[4];            /* temporary residue name */
 	//int  type;             /* temporary atom type */
@@ -59,33 +64,64 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 		Terminate(8);
  
   
-	strcpy(icfile,ligfile);
-	pch = strstr(icfile,".inp");
+	const int ic_written = std::snprintf(icfile, sizeof(icfile), "%s", ligfile);
+	if (ic_written < 0 || static_cast<std::size_t>(ic_written) >= sizeof(icfile)) {
+		fprintf(stderr, "ERROR: ligand file path too long for IC buffer: %s\n", ligfile);
+		CloseFile_B(&infile_ptr, "r");
+		Terminate(8);
+	}
+	pch = strstr(icfile, ".inp");
   
-	if(pch != NULL){
-		strcpy(pch,".ic");
+	if (pch != NULL) {
+		const std::size_t prefix_len = static_cast<std::size_t>(pch - icfile);
+		const std::size_t rem = sizeof(icfile) - prefix_len;
+		const int n = std::snprintf(pch, rem, ".ic");
+		if (n < 0 || static_cast<std::size_t>(n) >= rem) {
+			fprintf(stderr, "ERROR: IC file path truncated for: %s\n", ligfile);
+			CloseFile_B(&infile_ptr, "r");
+			Terminate(8);
+		}
 		//printf("icfile = %s\n", icfile);
-	}else{
-		pch = icfile;
-		pch[0] = '\0';
+	} else {
+		icfile[0] = '\0';
 	}
   
 
 	altfdih = (int**)malloc(FA->MIN_FLEX_BONDS*sizeof(int*));
 	if(!altfdih){
 		fprintf(stderr,"ERROR: memory allocation failed for altfdih.\n");
+		CloseFile_B(&infile_ptr, "r");
 		Terminate(2);
 	}
 	for(i=0;i<FA->MIN_FLEX_BONDS;i++){
 		altfdih[i] = (int*)malloc(3*sizeof(int));
 		if(!altfdih[i]){
 			fprintf(stderr,"ERROR: memory allocation failed for altfdih[%d].\n",i);
+			for (j = 0; j < i; ++j) free(altfdih[j]);
+			free(altfdih);
+			CloseFile_B(&infile_ptr, "r");
 			Terminate(2);
 		}
 	}
 
+	auto free_altfdih = [&]() {
+		if (altfdih) {
+			for (int idx = 0; idx < FA->MIN_FLEX_BONDS; ++idx) {
+				free(altfdih[idx]);
+			}
+			free(altfdih);
+			altfdih = nullptr;
+		}
+	};
+
+	constexpr int het_cap = static_cast<int>(sizeof(FA->het_res) / sizeof(FA->het_res[0]));
 
 	while (fgets(buffer, sizeof(buffer),infile_ptr)!=NULL){
+		std::size_t blen = std::strlen(buffer);
+		while (blen > 0 && (buffer[blen - 1] == '\n' || buffer[blen - 1] == '\r')) {
+			buffer[--blen] = '\0';
+		}
+		if (blen < 6) continue;
     
 		/*
 		  01234567890123456789012345678901234567890123456789
@@ -96,6 +132,18 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
     
 		// set residue.name residue.number and residue.chn
 		if(strcmp(field,"RESIDU") == 0){
+			if (blen < 17) {
+				fprintf(stderr, "WARNING: skipping short RESIDU line (length %zu < 17) in %s.\n",
+				        blen, ligfile);
+				continue;
+			}
+			if (FA->num_het + 1 >= het_cap) {
+				fprintf(stderr, "ERROR: too many HET groups in ligand file (max %d): %s\n",
+				        het_cap - 1, ligfile);
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
+				Terminate(2);
+			}
 			for(i=0;i<=2;i++){rnam[i]=buffer[i+7];}
 			rnam[3]='\0';
 			FA->res_cnt++;
@@ -108,6 +156,8 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 				(*residue) = (resid*)realloc((*residue),FA->MIN_NUM_RESIDUE*sizeof(resid));
 				if(!(*residue)) {
 					fprintf(stderr,"ERROR: memory allocation error for residue.\n");
+					free_altfdih();
+					CloseFile_B(&infile_ptr, "r");
 					Terminate(2);
 				}
 
@@ -126,6 +176,8 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 			    !(*residue)[FA->res_cnt].latm ||
 			    !(*residue)[FA->res_cnt].bond){
 				fprintf(stderr,"ERROR: memory allocation error for residue.fatm || .latm || .bond.\n");
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
 				Terminate(2);
 			}
       
@@ -151,12 +203,45 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 			(*residue)[FA->res_cnt].fdih=0;
 			for(i=0;i<=3;i++){bufnul[i]=buffer[i+13];}
 			bufnul[4]='\0';
-			sscanf(bufnul,"%d",&(*residue)[FA->res_cnt].number);
+			int res_num = 0;
+			if(sscanf(bufnul,"%d",&res_num) == 1){
+				(*residue)[FA->res_cnt].number = res_num;
+			}
 		}
     
 		//printf("residue[%d].rot = %d\n", res_cnt, (*residue)[res_cnt].rot);
     
 		else if(strcmp(field,"HETTYP") == 0){
+			if (FA->res_cnt <= 0) {
+				fprintf(stderr, "ERROR: HETTYP record before RESIDU in %s.\n", ligfile);
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
+				Terminate(2);
+			}
+			if (blen < 41) {
+				fprintf(stderr, "WARNING: skipping short HETTYP line (length %zu < 41) in %s.\n",
+				        blen, ligfile);
+				continue;
+			}
+			if (FA->num_het_atm >= MAX_ATM_HET) {
+				fprintf(stderr, "ERROR: ligand exceeds MAX_ATM_HET (%d) atoms in %s.\n",
+				        MAX_ATM_HET, ligfile);
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
+				Terminate(2);
+			}
+
+			for (i=0;i<5;i++){help[i]=buffer[6+i];}
+			help[5]='\0';
+			int serial = 0;
+			if (sscanf(help, "%d", &serial) != 1 || serial < 0 || serial >= MAX_ATOM_NUMBER) {
+				fprintf(stderr, "ERROR: invalid or out-of-range HETTYP atom serial '%s' in %s.\n",
+				        help, ligfile);
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
+				Terminate(2);
+			}
+
 			FA->atm_cnt++;
 			FA->atm_cnt_real++;
       
@@ -169,6 +254,8 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 				(*atoms) = (atom*)realloc((*atoms),FA->MIN_NUM_ATOM*sizeof(atom));
 				if(!(*atoms)){
 					fprintf(stderr,"ERROR: memory allocation error for atoms.\n");
+					free_altfdih();
+					CloseFile_B(&infile_ptr, "r");
 					Terminate(2);
 				}
 
@@ -180,13 +267,8 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 
 			//////////////////////////////////
 			// num_atm assignment
-
-			for (i=0;i<5;i++){help[i]=buffer[6+i];}
-			help[5]='\0';
-			sscanf(help,"%d",&i);
-			(*atoms)[FA->atm_cnt].number=i;
-      
-			FA->num_atm[i]=FA->atm_cnt;
+			(*atoms)[FA->atm_cnt].number = serial;
+			FA->num_atm[serial] = FA->atm_cnt;
 
 			////////////////////////////////////
 
@@ -251,18 +333,26 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 					help[i]=buffer[21+i+j*5];
 				}
 				help[5]='\0';
-				sscanf(help,"%d",&(*atoms)[FA->atm_cnt].rec[j]);
+				int rec_val = 0;
+				if(sscanf(help,"%d",&rec_val) != 1){
+					rec_val = 0;
+				}
+				(*atoms)[FA->atm_cnt].rec[j] = rec_val;
 			}
       
 			for(i=0;i<5;i++){
 				help[i]=buffer[36+i];
 			}
 			help[5]='\0';
-			sscanf(help,"%d",&(*atoms)[FA->atm_cnt].graph);
+			int graph_val = 0;
+			if(sscanf(help,"%d",&graph_val) != 1){
+				graph_val = 0;
+			}
+			(*atoms)[FA->atm_cnt].graph = graph_val;
 
 
 			// set num_atm[] for the ligand
-			FA->num_atm[(*atoms)[FA->atm_cnt].number]=FA->atm_cnt;
+			FA->num_atm[serial]=FA->atm_cnt;
       
 			// set atoms.radius
 			//(*atoms)[FA->atm_cnt].radius=assign_radius((*atoms)[FA->atm_cnt].name);
@@ -287,6 +377,17 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
     
 		// set residue.fdih and residue.bond
 		else if(strcmp(field,"FLEDIH") == 0){ 
+			if (FA->res_cnt <= 0) {
+				fprintf(stderr, "ERROR: FLEDIH record before RESIDU in %s.\n", ligfile);
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
+				Terminate(2);
+			}
+			if (blen < 9) {
+				fprintf(stderr, "WARNING: skipping short FLEDIH line (length %zu < 9) in %s.\n",
+				        blen, ligfile);
+				continue;
+			}
 			(*residue)[FA->res_cnt].fdih++;
 			//printf("fdih=%d\n",(*residue)[FA->res_cnt].fdih);
 
@@ -298,6 +399,8 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 				(*residue)[FA->res_cnt].bond = (int*)realloc((*residue)[FA->res_cnt].bond,FA->MIN_FLEX_BONDS*sizeof(int));
 				if(!(*residue)[FA->res_cnt].bond){
 					fprintf(stderr,"ERROR: memory allocation error for residue.bond.\n");
+					free_altfdih();
+					CloseFile_B(&infile_ptr, "r");
 					Terminate(2);
 				}
 				//printf("memory re-allocated fdih...\n");
@@ -307,6 +410,7 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 				altfdih = (int**)realloc(altfdih,FA->MIN_FLEX_BONDS*sizeof(int*));
 				if(!altfdih){
 					fprintf(stderr,"ERROR: memory allocation failed for altfdih.\n");
+					CloseFile_B(&infile_ptr, "r");
 					Terminate(2);
 				}
 				
@@ -314,6 +418,9 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 					altfdih[i] = (int*)malloc(3*sizeof(int));
 					if(!altfdih[i]){
 						fprintf(stderr,"ERROR: memory allocation failed for altfdih[%d].\n",i);
+						for (j = 0; j < i; ++j) free(altfdih[j]);
+						free(altfdih);
+						CloseFile_B(&infile_ptr, "r");
 						Terminate(2);
 					}
 				}
@@ -323,21 +430,38 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 			
 			for(i=7;i<9;i++) bufnul[i-7]=buffer[i];
 			bufnul[2]='\0';
-			sscanf(bufnul,"%d",&fdih);
+			if(sscanf(bufnul,"%d",&fdih) != 1){
+				fdih = 0;
+			}
       
-			nfdih=(int)(strlen(buffer)-11)/5;
+			// Each entry is a 5-character serial starting at column 10.
+			nfdih = (blen >= 15) ? static_cast<int>((blen - 10) / 5) : 0;
+			if (nfdih > 3) {
+				fprintf(stderr, "WARNING: FLEDIH record has %d entries; capping to 3.\n", nfdih);
+				nfdih = 3;
+			}
 			//printf("nfdih=%d\n",nfdih);
-			for(i=0;i<nfdih;i++){
+			for(i=0;i<nfdih && i<3;i++){
 				for(j=0;j<5;j++){
 					bufnul[j]=buffer[i*5+j+10];
 				}
 				bufnul[5]='\0';
-				sscanf(bufnul,"%d",&k);
+				if (sscanf(bufnul, "%d", &k) != 1 || k < 0 || k >= MAX_ATOM_NUMBER) {
+					fprintf(stderr, "WARNING: invalid or out-of-range FLEDIH serial '%s'; skipping.\n",
+					        bufnul);
+					continue;
+				}
+				const int atm_idx = FA->num_atm[k];
+				if (atm_idx <= 0 || atm_idx > FA->atm_cnt) {
+					fprintf(stderr, "WARNING: FLEDIH serial %d maps to out-of-range index %d; skipping.\n",
+					        k, atm_idx);
+					continue;
+				}
 				
-				altfdih[(*residue)[FA->res_cnt].fdih][i]=FA->num_atm[k];
+				altfdih[(*residue)[FA->res_cnt].fdih][i] = atm_idx;
 				
 				if ((*residue)[FA->res_cnt].bond[(*residue)[FA->res_cnt].fdih]==0){
-					(*residue)[FA->res_cnt].bond[(*residue)[FA->res_cnt].fdih]=FA->num_atm[k];
+					(*residue)[FA->res_cnt].bond[(*residue)[FA->res_cnt].fdih] = atm_idx;
 				}
 			        //printf("added %d to bond=%d\n",(*residue)[FA->res_cnt].bond[(*residue)[FA->res_cnt].fdih],(*residue)[FA->res_cnt].fdih);
 			}
@@ -350,22 +474,46 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
     
 		// set residue.gpa
 		else if(strcmp(field,"GPATOM") == 0){
+			if (FA->res_cnt <= 0) {
+				fprintf(stderr, "ERROR: GPATOM record before RESIDU in %s.\n", ligfile);
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
+				Terminate(2);
+			}
+			if (sscanf(buffer, "%6s %d %d %d", field, &i, &j, &l) != 4 ||
+			    i < 0 || i >= MAX_ATOM_NUMBER ||
+			    j < 0 || j >= MAX_ATOM_NUMBER ||
+			    l < 0 || l >= MAX_ATOM_NUMBER) {
+				fprintf(stderr, "ERROR: invalid or out-of-range GPATOM serials in %s.\n", ligfile);
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
+				Terminate(2);
+			}
+			const int gi = FA->num_atm[i];
+			const int gj = FA->num_atm[j];
+			const int gl = FA->num_atm[l];
+			if (gi <= 0 || gi > FA->atm_cnt ||
+			    gj <= 0 || gj > FA->atm_cnt ||
+			    gl <= 0 || gl > FA->atm_cnt) {
+				fprintf(stderr, "ERROR: GPATOM serials (%d, %d, %d) map to invalid atom indices in %s.\n",
+				        i, j, l, ligfile);
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
+				Terminate(2);
+			}
 			// only allocate memory for gpa for ligand
+			free((*residue)[FA->res_cnt].gpa);
 			(*residue)[FA->res_cnt].gpa = (int*)malloc(3*sizeof(int));
 			if(!(*residue)[FA->res_cnt].gpa){
 				fprintf(stderr,"ERROR: memory allocation error for residue.gpa.\n");
+				free_altfdih();
+				CloseFile_B(&infile_ptr, "r");
 				Terminate(2);
 			}
       
-			sscanf(buffer,"%s %d %d %d",field,&i,&j,&l);
-			/* printf("i: %d j: %d l: %d\n",i,j,l);
-			   printf("num_atm[i]: %d num_atm[j]: %d num_atm[l]: %d\n",
-			   FA->num_atm[i],
-			   FA->num_atm[j],
-			   FA->num_atm[l]);*/
-			(*residue)[FA->res_cnt].gpa[0]=FA->num_atm[i];
-			(*residue)[FA->res_cnt].gpa[1]=FA->num_atm[j];
-			(*residue)[FA->res_cnt].gpa[2]=FA->num_atm[l];
+			(*residue)[FA->res_cnt].gpa[0] = gi;
+			(*residue)[FA->res_cnt].gpa[1] = gj;
+			(*residue)[FA->res_cnt].gpa[2] = gl;
 			//printf("res_cnt[%d]=gpa0: %d gpa1: %d gpa2: %d\n",FA->res_cnt,(*residue)[FA->res_cnt].gpa[0],(*residue)[FA->res_cnt].gpa[1],(*residue)[FA->res_cnt].gpa[2]);
 		}
 
@@ -387,19 +535,42 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 
 		else if(strcmp(field,"ENDINP") == 0){ 
 			CloseFile_B(&infile_ptr,"r");
+			infile_ptr = NULL;
 			break;
 		}
 	}
-  
+	if (infile_ptr != NULL) {
+		CloseFile_B(&infile_ptr, "r");
+		infile_ptr = NULL;
+	}
+
+	if (FA->res_cnt <= 0 || FA->num_het <= 0) {
+		fprintf(stderr, "ERROR: no RESIDU record found in ligand file: %s\n", ligfile);
+		free_altfdih();
+		Terminate(2);
+	}
   
 	// corrects the value of rec[] to internal number scheme
 	for(i=(*residue)[FA->res_cnt].fatm[0];i<=(*residue)[FA->res_cnt].latm[0];i++){
 		if((*atoms)[i].recs == 'm'){
       
 			for(l=0;l<=3;l++){
-				if((*atoms)[i].rec[l] != 0){
-					//printf("num_atm[%d]=%d ",(*atoms)[i].rec[l],FA->num_atm[(*atoms)[i].rec[l]]);
-					(*atoms)[i].rec[l]=FA->num_atm[(*atoms)[i].rec[l]];
+				const int rec_serial = (*atoms)[i].rec[l];
+				if(rec_serial != 0){
+					if (rec_serial < 0 || rec_serial >= MAX_ATOM_NUMBER) {
+						fprintf(stderr, "ERROR: out-of-range rec[%d] serial %d for atom %d.\n",
+						        l, rec_serial, (*atoms)[i].number);
+						free_altfdih();
+						Terminate(2);
+					}
+					const int mapped = FA->num_atm[rec_serial];
+					if (mapped <= 0 || mapped > FA->atm_cnt) {
+						fprintf(stderr, "ERROR: rec[%d] serial %d maps to invalid atom index %d.\n",
+						        l, rec_serial, mapped);
+						free_altfdih();
+						Terminate(2);
+					}
+					(*atoms)[i].rec[l] = mapped;
 				}
 	
 				//printf("atoms[%d].rec[%d]=%d ",FA->atm_cnt,l,(*atoms)[FA->atm_cnt].rec[l]);
@@ -410,30 +581,58 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
   
 	infile_ptr=NULL;
 	// reads icfile to set atoms.dis atoms.ang and atoms.dih
-	if (!OpenFile_B(icfile,"r",&infile_ptr))
+	if (!OpenFile_B(icfile,"r",&infile_ptr)) {
+		free_altfdih();
 		Terminate(8);
+	}
   
 	while (fgets(buffer, sizeof(buffer),infile_ptr)){
+		std::size_t blen = std::strlen(buffer);
+		while (blen > 0 && (buffer[blen - 1] == '\n' || buffer[blen - 1] == '\r')) {
+			buffer[--blen] = '\0';
+		}
+		if (blen <= 7) {
+			continue;
+		}
 
 		for (i=0;i<6;i++){field[i]=buffer[i];}
 		field[6]='\0';
 	  
 		// set residue.reference pcg
 		if(strcmp(field,"REFPCG") == 0){      
-			for(i=0;i<=25;i++){bufnul[i]=buffer[7+i];}
-			bufnul[26]='\0';
-			sscanf(bufnul,"%f %f %f",&FA->ori[0],&FA->ori[1],&FA->ori[2]);
+			const std::size_t copy_len = std::min<std::size_t>(26, blen - 7);
+			std::memcpy(bufnul, &buffer[7], copy_len);
+			bufnul[copy_len] = '\0';
+			if (sscanf(bufnul, "%f %f %f", &FA->ori[0], &FA->ori[1], &FA->ori[2]) != 3) {
+				fprintf(stderr, "WARNING: malformed REFPCG line in %s.\n", icfile);
+			}
 
 		}else{
 
 			for(i=0;i<=4;i++){bufnul[i]=buffer[i];}
 			bufnul[5]='\0';
-			sscanf(bufnul,"%d",&l);
-			l=FA->num_atm[l];
+			int serial = 0;
+			if (sscanf(bufnul, "%d", &serial) != 1 || serial < 0 || serial >= MAX_ATOM_NUMBER) {
+				fprintf(stderr, "WARNING: invalid or out-of-range IC serial '%s' in %s; skipping.\n",
+				        bufnul, icfile);
+				continue;
+			}
+			l = FA->num_atm[serial];
+			if (l <= 0 || l > FA->atm_cnt) {
+				fprintf(stderr, "WARNING: IC serial %d maps to out-of-range index %d in %s; skipping.\n",
+				        serial, l, icfile);
+				continue;
+			}
 			//printf("l=<%d>\n",l);
-			for(i=0;i<=25;i++){bufnul[i]=buffer[7+i];}
-			bufnul[26]='\0';
-			sscanf(bufnul,"%f %f %f",&(*atoms)[l].dis,&(*atoms)[l].ang,&(*atoms)[l].dih);
+			const std::size_t copy_len = std::min<std::size_t>(26, blen - 7);
+			std::memcpy(bufnul, &buffer[7], copy_len);
+			bufnul[copy_len] = '\0';
+			if (sscanf(bufnul, "%f %f %f",
+			           &(*atoms)[l].dis, &(*atoms)[l].ang, &(*atoms)[l].dih) != 3) {
+				fprintf(stderr, "WARNING: malformed IC record for atom serial %d in %s; skipping.\n",
+				        serial, icfile);
+				continue;
+			}
 		  
 			(*atoms)[l].dis += 0.0001f;
 			(*atoms)[l].ang += 0.0001f;
@@ -448,6 +647,12 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 	
 	// creates list of atoms in ligand to create cc
 	buildlist(FA,*atoms,*residue,FA->res_cnt,0,&natm,list);
+	if (natm < 0 || natm > MAX_ATM_HET) {
+		fprintf(stderr, "ERROR: buildlist returned out-of-range natm=%d (max %d).\n",
+		        natm, MAX_ATM_HET);
+		free_altfdih();
+		Terminate(2);
+	}
 	//  for(i=1;i<=residue[res_cnt].fdih;i++)
 	//printf("%2d=%6d%6d%6d\n",i,altfdih[i][0],altfdih[i][1],altfdih[i][2]);
 	
@@ -463,8 +668,18 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 	//neighbours n-bonds-away are stored in memory
 	for(i=0;i<natm;i++){
 		nbonded=0;
-		
+		if (list[i] <= 0 || list[i] > FA->atm_cnt) {
+			fprintf(stderr, "ERROR: buildlist entry %d out of range (%d).\n", i, list[i]);
+			free_altfdih();
+			Terminate(2);
+		}
 		bondedlist(*atoms,list[i],FA->bloops,&nbonded,bondlist,neighbours);
+		if (nbonded < 0 || nbonded > MAX_ATM_HET) {
+			fprintf(stderr, "ERROR: bondedlist returned out-of-range nbonded=%d (max %d).\n",
+			        nbonded, MAX_ATM_HET);
+			free_altfdih();
+			Terminate(2);
+		}
 		update_bonded(&(*residue)[FA->res_cnt],natm,nbonded,bondlist,neighbours);
 		
 		/*
@@ -500,10 +715,7 @@ void read_lig(FA_Global* FA,atom** atoms,resid** residue,char ligfile[]){
 		}
 	}
 
-	for(i=0; i<FA->MIN_FLEX_BONDS; i++){
-		free(altfdih[i]);
-	}
-	free(altfdih);
+	free_altfdih();
 
 	return;
 }

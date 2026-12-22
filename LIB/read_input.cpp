@@ -26,8 +26,11 @@ static void compute_mif_and_reflig(FA_Global* FA, atom* atoms,
 
 	if (!need_mif && !need_reflig && !need_hetatm) return;
 
-	// Build SpatialGrid for neighbor queries
-	std::vector<atom> protein_atoms(atoms, atoms + FA->atm_cnt_real);
+	// Build SpatialGrid for neighbor queries (1-based: atoms[1..atm_cnt_real])
+	std::vector<atom> protein_atoms;
+	if (atoms != nullptr && FA->atm_cnt_real > 0) {
+		protein_atoms.assign(atoms + 1, atoms + FA->atm_cnt_real + 1);
+	}
 	cavity_detect::SpatialGrid sg;
 	sg.build(protein_atoms);
 
@@ -97,43 +100,43 @@ void read_input(FA_Global* FA,atom** atoms, resid** residue,rot** rotamer,gridpo
 	FILE *infile_ptr;          /* pointer to input file */
 	char buffer[MAX_PATH__*2];   /* a line from the INPUT file */
 	//char input_file[20];     /* input file name */
-	char field[7];             /* field names on INPUT file */
+	char field[7] = {};             /* field names on INPUT file */
 	int  i,k;              /* dumb counter */
 
 	//int  flag;               /* a simple flag */
-	char pdb_name[MAX_PATH__];       /* 4 letter PDB filename */
-	char lig_file[MAX_PATH__];       /* 4 letter PDB filename */
-	char rmsd_file[MAX_PATH__];     /* 4 letter PDB filename */
-	char clf_file[MAX_PATH__];      /* Cleft file that contains sphere coordinates */
-	char normal_file[MAX_PATH__];   /* normal mode grid file */
-	char eigen_file[MAX_PATH__];   /* normal mode grid file */
+	char pdb_name[MAX_PATH__] = {};       /* 4 letter PDB filename */
+	char lig_file[MAX_PATH__] = {};       /* 4 letter PDB filename */
+	char rmsd_file[MAX_PATH__] = {};     /* 4 letter PDB filename */
+	char clf_file[MAX_PATH__] = {};      /* Cleft file that contains sphere coordinates */
+	char normal_file[MAX_PATH__] = {};   /* normal mode grid file */
+	char eigen_file[MAX_PATH__] = {};   /* normal mode grid file */
 
-	char emat_forced[MAX_PATH__];
-	char emat[MAX_PATH__];      /* interaction matrix file*/
+	char emat_forced[MAX_PATH__] = {};
+	char emat[MAX_PATH__] = {};      /* interaction matrix file*/
 
-	char deftyp_forced[MAX_PATH__];
-	char deftyp[MAX_PATH__];     /* amino/nucleotide definition file*/
+	char deftyp_forced[MAX_PATH__] = {};
+	char deftyp[MAX_PATH__] = {};     /* amino/nucleotide definition file*/
 
-	char constraint_file[MAX_PATH__]; /* constraint file */
+	char constraint_file[MAX_PATH__] = {}; /* constraint file */
 
-	char rotlib_file[MAX_PATH__];  /* rotamer library file */
-	char rotobs_file[MAX_PATH__];  /* rotamer observations file */
+	char rotlib_file[MAX_PATH__] = {};  /* rotamer library file */
+	char rotobs_file[MAX_PATH__] = {};  /* rotamer observations file */
 
-	char rngopt[7] = "";
-	char rngoptline[MAX_PATH__];
+	char rngopt[7] = {};
+	char rngoptline[MAX_PATH__] = {};
 
 	//char anam[5];            /* temporary atom name */
 	//char rnam[4];            /* temporary residue name */
 	//int  type;               /* temporary atom type */
 	//char num_char[7];        /* string to read integer */
 	//int  rec[3];             /* temporary array for atom reconstruction data */
-	int opt[2];              /* temporary array for reading optimization data*/
+	int opt[2] = {};              /* temporary array for reading optimization data*/
 	char chain='-';
-	char a[7],b[7]; //,mol_name[4]; 
+	char a[7] = {}, b[7] = {}; //,mol_name[4]; 
 
-	char gridfile[MAX_PATH__];
+	char gridfile[MAX_PATH__] = {};
 	//char sphfile[MAX_PATH__];
-	char tmpprotname[MAX_PATH__];
+	char tmpprotname[MAX_PATH__] = {};
 
 	char optline[MAX_PAR][MAX_PATH__];
 	char flexscline[MAX_PAR][MAX_PATH__];
@@ -162,93 +165,99 @@ void read_input(FA_Global* FA,atom** atoms, resid** residue,rot** rotamer,gridpo
 
 	while (fgets(buffer, sizeof(buffer),infile_ptr)){
 		size_t blen = strlen(buffer);
-		if (blen > 0 && buffer[blen-1] == '\n')
+		while (blen > 0 && (buffer[blen-1] == '\n' || buffer[blen-1] == '\r'))
 			buffer[--blen] = '\0';
 
 		if (blen < 6) continue;
 		for(i=0;i<6;++i) field[i]=buffer[i];
 		field[6]='\0';
 		
-		if(strcmp(field,"PDBNAM") == 0){strncpy(pdb_name,&buffer[7],MAX_PATH__-1);pdb_name[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"INPLIG") == 0){strncpy(lig_file,&buffer[7],MAX_PATH__-1);lig_file[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"METOPT") == 0){sscanf(buffer,"%s %2s",a,FA->metopt);}
+		if(strcmp(field,"PDBNAM") == 0 && blen > 7){strncpy(pdb_name,&buffer[7],MAX_PATH__-1);pdb_name[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"INPLIG") == 0 && blen > 7){strncpy(lig_file,&buffer[7],MAX_PATH__-1);lig_file[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"METOPT") == 0){sscanf(buffer,"%6s %2s",a,FA->metopt);}
 		if(strcmp(field,"DEEFLX") == 0){FA->deelig_flex=1;}
-		if(strcmp(field,"BPKENM") == 0){sscanf(buffer,"%s %2s",a,FA->bpkenm);}
-		if(strcmp(field,"COMPLF") == 0){sscanf(buffer,"%s %3s",a,FA->complf);}
-		if(strcmp(field,"VCTSCO") == 0){sscanf(buffer,"%s %5s",a,FA->vcontacts_self_consistency);}
-		if(strcmp(field,"VCTPLA") == 0){sscanf(buffer,"%s %c",a,&FA->vcontacts_planedef);}
+		if(strcmp(field,"BPKENM") == 0){sscanf(buffer,"%6s %2s",a,FA->bpkenm);}
+		if(strcmp(field,"COMPLF") == 0){sscanf(buffer,"%6s %3s",a,FA->complf);}
+		if(strcmp(field,"VCTSCO") == 0){sscanf(buffer,"%6s %5s",a,FA->vcontacts_self_consistency);}
+		if(strcmp(field,"VCTPLA") == 0){sscanf(buffer,"%6s %c",a,&FA->vcontacts_planedef);}
 		if(strcmp(field,"NORMAR") == 0){FA->normalize_area=1;}
 		if(strcmp(field,"USEACS") == 0){FA->useacs=1;}
-		if(strcmp(field,"ACSWEI") == 0){sscanf(buffer,"%s %f",field,&FA->acsweight);}
-		if(strcmp(field,"RNGOPT") == 0){strncpy(rngoptline,buffer,MAX_PATH__-1);rngoptline[MAX_PATH__-1]='\0';for(i=0;i<6;i++)rngopt[i]=buffer[7+i];rngopt[6]='\0';}
+		if(strcmp(field,"ACSWEI") == 0){sscanf(buffer,"%6s %f",field,&FA->acsweight);}
+		if(strcmp(field,"RNGOPT") == 0 && blen > 7){
+			strncpy(rngoptline,buffer,MAX_PATH__-1);
+			rngoptline[MAX_PATH__-1]='\0';
+			const std::size_t copy_len = std::min<std::size_t>(6, blen - 7);
+			std::memcpy(rngopt, &buffer[7], copy_len);
+			rngopt[copy_len] = '\0';
+		}
 		if(strcmp(field,"OPTIMZ") == 0){if(nopt<MAX_PAR){strncpy(optline[nopt],buffer,MAX_PATH__-1);optline[nopt][MAX_PATH__-1]='\0';nopt++;}}
 		if(strcmp(field,"FLEXSC") == 0){if(nflexsc<MAX_PAR){strncpy(flexscline[nflexsc],buffer,MAX_PATH__-1);flexscline[nflexsc][MAX_PATH__-1]='\0';nflexsc++;}}
 		if(strcmp(field,"ROTOBS") == 0){FA->rotobs=1;}
-		if(strcmp(field,"DEFTYP") == 0){strncpy(deftyp_forced,&buffer[7],MAX_PATH__-1);deftyp_forced[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"CLRMSD") == 0){sscanf(buffer,"%s %f",a,&FA->cluster_rmsd);}
+		if(strcmp(field,"DEFTYP") == 0 && blen > 7){strncpy(deftyp_forced,&buffer[7],MAX_PATH__-1);deftyp_forced[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"CLRMSD") == 0){sscanf(buffer,"%6s %f",a,&FA->cluster_rmsd);}
 		if(strcmp(field,"SUPCLU") == 0){FA->use_super_cluster=true;}
 		if(strcmp(field,"TQCM__") == 0){FA->use_tqcm=true;}
 		if(strcmp(field,"TQENS_") == 0){FA->use_tqens=true;}
 		if(strcmp(field,"TQNN__") == 0){FA->use_tqnn=true;}
 		if(strcmp(field,"MULTIM") == 0){FA->multi_model=true;}  // CCBM: multi-model ensemble docking
 		if(strcmp(field,"ROTOUT") == 0){FA->rotout=1;}
-		if(strcmp(field,"NMAMOD") == 0){sscanf(buffer,"%s %d",a,&FA->normal_modes);}
-		if(strcmp(field,"NMAAMP") == 0){strncpy(normal_file,&buffer[7],MAX_PATH__-1);normal_file[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"NMAEIG") == 0){strncpy(eigen_file,&buffer[7],MAX_PATH__-1);eigen_file[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"RMSDST") == 0){strncpy(rmsd_file,&buffer[7],MAX_PATH__-1);rmsd_file[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"NMAMOD") == 0){sscanf(buffer,"%6s %d",a,&FA->normal_modes);}
+		if(strcmp(field,"NMAAMP") == 0 && blen > 7){strncpy(normal_file,&buffer[7],MAX_PATH__-1);normal_file[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"NMAEIG") == 0 && blen > 7){strncpy(eigen_file,&buffer[7],MAX_PATH__-1);eigen_file[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"RMSDST") == 0 && blen > 7){strncpy(rmsd_file,&buffer[7],MAX_PATH__-1);rmsd_file[MAX_PATH__-1]='\0';}
 		if(strcmp(field,"EXCHET") == 0){FA->exclude_het=1;}
 		if(strcmp(field,"INCHOH") == 0){FA->remove_water=0;}
 		if(strcmp(field,"NOINTR") == 0){FA->intramolecular=0;}
 		if(strcmp(field,"OMITBU") == 0){FA->omit_buried=1;}
 		if(strcmp(field,"VINDEX") == 0){FA->vindex=1;}
 		if(strcmp(field,"HTPMOD") == 0){FA->htpmode=true;}
-		if(strcmp(field,"PERMEA") == 0){sscanf(buffer,"%s %f",field,&FA->permeability);}
+		if(strcmp(field,"PERMEA") == 0){sscanf(buffer,"%6s %f",field,&FA->permeability);}
 		// SOFTWA <Å>: soft-core wall cutoff for CF.wal (6-char classic keyword).
 		// 0 = legacy capped r^-12; >0 = v43 Hermite soft-core (default 0.40).
-		if(strcmp(field,"SOFTWA") == 0){sscanf(buffer,"%s %f",field,&FA->soft_wall_cutoff);}
-		if(strcmp(field,"INTRAF") == 0){sscanf(buffer,"%s %f",field,&FA->intrafraction);}
-		if(strcmp(field,"VARDIS") == 0){sscanf(buffer,"%s %lf",field,&FA->delta_angstron);}
-		if(strcmp(field,"VARANG") == 0){sscanf(buffer,"%s %lf",field,&FA->delta_angle);}
-		if(strcmp(field,"VARDIH") == 0){sscanf(buffer,"%s %lf",field,&FA->delta_dihedral);}
-		if(strcmp(field,"VARFLX") == 0){sscanf(buffer,"%s %lf",field,&FA->delta_flexible);}
-		if(strcmp(field,"SLVPEN") == 0){sscanf(buffer,"%s %f",field,&FA->solventterm);}
+		if(strcmp(field,"SOFTWA") == 0){sscanf(buffer,"%6s %f",field,&FA->soft_wall_cutoff);}
+		if(strcmp(field,"INTRAF") == 0){sscanf(buffer,"%6s %f",field,&FA->intrafraction);}
+		if(strcmp(field,"VARDIS") == 0){sscanf(buffer,"%6s %lf",field,&FA->delta_angstron);}
+		if(strcmp(field,"VARANG") == 0){sscanf(buffer,"%6s %lf",field,&FA->delta_angle);}
+		if(strcmp(field,"VARDIH") == 0){sscanf(buffer,"%6s %lf",field,&FA->delta_dihedral);}
+		if(strcmp(field,"VARFLX") == 0){sscanf(buffer,"%6s %lf",field,&FA->delta_flexible);}
+		if(strcmp(field,"SLVPEN") == 0){sscanf(buffer,"%6s %f",field,&FA->solventterm);}
 		if(strcmp(field,"USEELC") == 0){FA->use_elec=1;}
-		if(strcmp(field,"DIELEC") == 0){sscanf(buffer,"%s %f",field,&FA->dielectric);}
+		if(strcmp(field,"DIELEC") == 0){sscanf(buffer,"%6s %f",field,&FA->dielectric);}
 		if(strcmp(field,"USEGIS") == 0){FA->use_gist=1;}
 		if(strcmp(field,"GISTDG") == 0){flexaids_copy_config_value(buffer,FA->gist_dg_file,MAX_PATH__);}
 		if(strcmp(field,"GISTDN") == 0){flexaids_copy_config_value(buffer,FA->gist_dens_file,MAX_PATH__);}
-		if(strcmp(field,"GISTWT") == 0){sscanf(buffer,"%s %lf",field,&FA->gist_weight);}
-		if(strcmp(field,"GISTGC") == 0){sscanf(buffer,"%s %f",field,&FA->gist_dg_cutoff);}
-		if(strcmp(field,"GISTRC") == 0){sscanf(buffer,"%s %f",field,&FA->gist_rho_cutoff);}
-		if(strcmp(field,"GISTDV") == 0){sscanf(buffer,"%s %f",field,&FA->gist_divisor);}
+		if(strcmp(field,"GISTWT") == 0){sscanf(buffer,"%6s %lf",field,&FA->gist_weight);}
+		if(strcmp(field,"GISTGC") == 0){sscanf(buffer,"%6s %f",field,&FA->gist_dg_cutoff);}
+		if(strcmp(field,"GISTRC") == 0){sscanf(buffer,"%6s %f",field,&FA->gist_rho_cutoff);}
+		if(strcmp(field,"GISTDV") == 0){sscanf(buffer,"%6s %f",field,&FA->gist_divisor);}
 		if(strcmp(field,"USEHBD") == 0){
 			FA->use_hbond=1;
 			FA->use_hbond_search=1;
 			FA->use_hbond_rank=1;
 		}
-		if(strcmp(field,"HBONDW") == 0){sscanf(buffer,"%s %lf",field,&FA->hbond_weight);}
+		if(strcmp(field,"HBONDW") == 0){sscanf(buffer,"%6s %lf",field,&FA->hbond_weight);}
 		if(strcmp(field,"USEMTL") == 0){FA->use_metal_coord=1;}
-		if(strcmp(field,"MTLWGT") == 0){sscanf(buffer,"%s %lf",field,&FA->metal_coord_weight);}
-		if(strcmp(field,"MTLSIG") == 0){sscanf(buffer,"%s %lf",field,&FA->metal_coord_sigma);}
-		if(strcmp(field,"MTLCNW") == 0){sscanf(buffer,"%s %lf",field,&FA->metal_coord_cn_weight);}
+		if(strcmp(field,"MTLWGT") == 0){sscanf(buffer,"%6s %lf",field,&FA->metal_coord_weight);}
+		if(strcmp(field,"MTLSIG") == 0){sscanf(buffer,"%6s %lf",field,&FA->metal_coord_sigma);}
+		if(strcmp(field,"MTLCNW") == 0){sscanf(buffer,"%6s %lf",field,&FA->metal_coord_cn_weight);}
 		if(strcmp(field,"OUTRNG") == 0){FA->output_range=1;}
 		if(strcmp(field,"USEDEE") == 0){FA->useflexdee=1;}
-		if(strcmp(field,"IMATRX") == 0){strncpy(emat_forced,&buffer[7],MAX_PATH__-1);emat_forced[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"DEECLA") == 0){sscanf(buffer,"%s %f",field,&FA->dee_clash);}
-		if(strcmp(field,"ROTPER") == 0){sscanf(buffer,"%s %f",field,&FA->rotamer_permeability);}
-		if(strcmp(field,"CONSTR") == 0){strncpy(constraint_file,&buffer[7],MAX_PATH__-1);constraint_file[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"MAXRES") == 0){sscanf(buffer,"%s %d",field,&FA->max_results);}
-		if(strcmp(field,"SPACER") == 0){sscanf(buffer,"%s %f",field,&FA->spacer_length);}
-		if(strcmp(field,"DEPSPA") == 0){strncpy(FA->dependencies_path,&buffer[7],MAX_PATH__-1);FA->dependencies_path[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"STATEP") == 0){strncpy(FA->state_path,&buffer[7],MAX_PATH__-1);FA->state_path[MAX_PATH__-1]='\0';}
-		if(strcmp(field,"TEMPOP") == 0){strncpy(FA->temp_path,&buffer[7],MAX_PATH__-1);FA->temp_path[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"IMATRX") == 0 && blen > 7){strncpy(emat_forced,&buffer[7],MAX_PATH__-1);emat_forced[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"DEECLA") == 0){sscanf(buffer,"%6s %f",field,&FA->dee_clash);}
+		if(strcmp(field,"ROTPER") == 0){sscanf(buffer,"%6s %f",field,&FA->rotamer_permeability);}
+		if(strcmp(field,"CONSTR") == 0 && blen > 7){strncpy(constraint_file,&buffer[7],MAX_PATH__-1);constraint_file[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"MAXRES") == 0){sscanf(buffer,"%6s %d",field,&FA->max_results);}
+		if(strcmp(field,"SPACER") == 0){sscanf(buffer,"%6s %f",field,&FA->spacer_length);}
+		if(strcmp(field,"DEPSPA") == 0 && blen > 7){strncpy(FA->dependencies_path,&buffer[7],MAX_PATH__-1);FA->dependencies_path[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"STATEP") == 0 && blen > 7){strncpy(FA->state_path,&buffer[7],MAX_PATH__-1);FA->state_path[MAX_PATH__-1]='\0';}
+		if(strcmp(field,"TEMPOP") == 0 && blen > 7){strncpy(FA->temp_path,&buffer[7],MAX_PATH__-1);FA->temp_path[MAX_PATH__-1]='\0';}
 		if(strcmp(field,"NRGSUI") == 0){FA->nrg_suite=1;}
-		if(strcmp(field,"NRGOUT") == 0){sscanf(buffer,"%s %d",field,&FA->nrg_suite_timeout);}
+		if(strcmp(field,"NRGOUT") == 0){sscanf(buffer,"%6s %d",field,&FA->nrg_suite_timeout);}
 		if(strcmp(field,"SCOLIG") == 0){FA->score_ligand_only=1;}
 		if(strcmp(field,"SCOOUT") == 0){FA->output_scored_only=1;}
 		if(strcmp(field,"TEMPER") == 0)
 		{
-			sscanf(buffer, "%s %u", field, &FA->temperature);
+			sscanf(buffer, "%6s %u", field, &FA->temperature);
 			if(FA->temperature > 0)
 			{
 				// β = 1 / T — in the partition function Z = Σ exp(−CF_i/T), T is an
@@ -262,7 +271,7 @@ void read_input(FA_Global* FA,atom** atoms, resid** residue,rot** rotamer,gridpo
 		}
 		if(strcmp(field,"CLUSTA") == 0)
 		{
-			if(FA->temperature > 0) sscanf(buffer, "%s %2s", field, FA->clustering_algorithm);
+			if(FA->temperature > 0) sscanf(buffer, "%6s %2s", field, FA->clustering_algorithm);
 			else
 			{
 				fprintf(stdout,"Overriding the clustering algorithm to CF as the Temperature given in input parameter does not allow the consideration of conformational entropy.\n");
@@ -354,7 +363,8 @@ void read_input(FA_Global* FA,atom** atoms, resid** residue,rot** rotamer,gridpo
 	printf("read PDB file <%s>\n",pdb_name);
 
 	// Create a copy of pdb_name that we can modify
-	strcpy(tmpprotname, pdb_name);
+	strncpy(tmpprotname, pdb_name, MAX_PATH__ - 1);
+	tmpprotname[MAX_PATH__ - 1] = '\0';
 
 	// Find the last directory separator
 	char *filename = tmpprotname;
@@ -524,7 +534,7 @@ void read_input(FA_Global* FA,atom** atoms, resid** residue,rot** rotamer,gridpo
 			Terminate(2);
 		}
         
-		sscanf(rngoptline,"%s %s %f %f %f %f",
+		sscanf(rngoptline,"%6s %6s %f %f %f %f",
 		       a,b,
 		       &_sphere->center[0],&_sphere->center[1],&_sphere->center[2],
 		       &_sphere->radius);
@@ -541,7 +551,12 @@ void read_input(FA_Global* FA,atom** atoms, resid** residue,rot** rotamer,gridpo
 
 		//RNGOPT LOCCLF filename.pdb
 		strcpy(FA->rngopt,"locclf");
-		strcpy(clf_file,&rngoptline[14]);
+		if (std::strlen(rngoptline) > 14) {
+			strncpy(clf_file, &rngoptline[14], MAX_PATH__ - 1);
+			clf_file[MAX_PATH__ - 1] = '\0';
+		} else {
+			clf_file[0] = '\0';
+		}
 
 		printf("read binding-site grid <%s>\n",clf_file);
 		spheres = read_spheres(clf_file);
@@ -632,7 +647,7 @@ void read_input(FA_Global* FA,atom** atoms, resid** residue,rot** rotamer,gridpo
 	///////////////////////////////////////////////////////////////////////////////
     
 	for(i=0;i<nopt;i++){
-		sscanf(optline[i],"%s %d %s %d",a,&opt[0],a,&opt[1]);
+		sscanf(optline[i],"%6s %d %6s %d",b,&opt[0],a,&opt[1]);
 		//printf("%d %d\n",opt[0],opt[1]);
 		//getchar();
 		//chain=buffer[11];
