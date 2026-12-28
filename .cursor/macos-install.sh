@@ -23,12 +23,23 @@ fi
 cd "${REPO_ROOT}"
 
 # Python venv + package extras used by pytest (numpy/scipy come from pyproject).
-if [ ! -x ".venv/bin/python" ]; then
+# uv venv does not install pip unless --seed is passed; recreate if pip is missing.
+venv_has_pip() {
+  [ -x ".venv/bin/python" ] && .venv/bin/python -m pip --version >/dev/null 2>&1
+}
+
+if ! venv_has_pip; then
+  rm -rf .venv
   if command -v uv >/dev/null 2>&1; then
-    uv venv .venv
+    uv venv --seed .venv
   else
     python3 -m venv .venv
   fi
+fi
+
+if ! venv_has_pip; then
+  echo "Python virtualenv is missing pip after creation." >&2
+  exit 1
 fi
 
 # shellcheck disable=SC1091
