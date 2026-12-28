@@ -442,6 +442,15 @@ jobs:
       # LIB/temp_dir.cpp INSIDE its SOURCES. The Release job builds named
       # targets only and cannot catch a fixture that fails to link; the three
       # full-build jobs catch it ~12 minutes in. This catches it in a second.
+      # pypi-release.yml only fires on a release, so its gates are never
+      # exercised by ordinary development. This one reads the workflow
+      # statically: it fails here if the preflight job is removed or if a
+      # publish job can reach the index without it.
+      - name: Release tag / packaged version preflight is wired and fires
+        run: |
+          python3 scripts/ci/check_release_version.py --selftest
+          python3 -m pytest tests/test_release_version_preflight.py -q --tb=line
+
       - name: Unit-test fixtures are link-closed (LIB/temp_dir.cpp wiring)
         run: python3 -m pytest tests/test_link_closure_contract.py -q --tb=line
       - name: Citation identifier integrity (offline; refresh with --refresh)
