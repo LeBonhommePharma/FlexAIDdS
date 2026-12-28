@@ -1,0 +1,8 @@
+{
+  "platform": "macos",
+  "macos": {
+    "xcode": "27.2"
+  },
+  "baseInstall": "[ ! -d '/agent/repos/FlexAIDdS' ] || cd '/agent/repos/FlexAIDdS' || exit $?\nbash .cursor/macos-base-install.sh",
+  "install": "[ ! -d '/agent/repos/FlexAIDdS' ] || cd '/agent/repos/FlexAIDdS' || exit $?\nbash .cursor/macos-install.sh"
+}
