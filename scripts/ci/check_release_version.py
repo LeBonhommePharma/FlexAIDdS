@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -50,17 +51,19 @@ class VersionMismatch(Exception):
 
 
 def project_version(root: Path) -> str:
-    """The static PEP 621 version, read the way a build backend reads it."""
-    text = (root / PYPROJECT).read_text(encoding="utf-8")
-    in_project = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            in_project = stripped == "[project]"
-            continue
-        if in_project and stripped.startswith("version") and "=" in stripped:
-            return stripped.split("=", 1)[1].strip().strip("\"'")
-    raise VersionMismatch(f"no static version in [project] of {PYPROJECT}")
+    """The static PEP 621 version, read the way a build backend reads it.
+
+    Parsed as TOML rather than scanned line by line: `version = "2.3.0"  # bump`
+    and `[project]  # the published package` are both valid declarations, and
+    reading them by hand reports the comment as part of the version or misses
+    the table altogether, so the gate would reject a release that is correct.
+    """
+    with (root / PYPROJECT).open("rb") as handle:
+        data = tomllib.load(handle)
+    version = (data.get("project") or {}).get("version")
+    if not isinstance(version, str):
+        raise VersionMismatch(f"no static version in [project] of {PYPROJECT}")
+    return version
 
 
 def module_version(root: Path) -> str:
@@ -145,6 +148,16 @@ def _selftest() -> int:
 
         assert check(root, "v2.0.3") == "2.0.3"
         assert check(root, None) == "2.0.3"
+
+        # A comment on the table header or the assignment is still a valid
+        # static version, and the gate must not reject the release over it.
+        (root / PYPROJECT).write_text(
+            '[build-system]\nrequires = ["setuptools"]\n\n'
+            '[project]  # the published package\nname = "flexaidds"\n'
+            'version = "2.0.3"  # bump here and in __version__.py\n',
+            encoding="utf-8",
+        )
+        assert check(root, "v2.0.3") == "2.0.3"
 
         for tag in ("v2.2.0", "v2.1.0", "2.2.0"):
             try:

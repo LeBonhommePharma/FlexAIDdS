@@ -7,6 +7,7 @@ that makes `pypi-release.yml` run it before its build and publish jobs.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -104,3 +105,78 @@ def test_preflight_receives_the_release_tag():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/ci/check_release_version.py" in text
     assert "github.event.release.tag_name" in text
+
+
+def test_an_inline_comment_does_not_change_the_version(tmp_path: Path):
+    """`version = "2.3.0"  # bump` declares 2.3.0, comment and all."""
+    (tmp_path / "python" / "flexaidds").mkdir(parents=True)
+    (tmp_path / "python" / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools"]\n\n'
+        '[project]  # the published package\n'
+        'name = "flexaidds"\n'
+        'version = "2.3.0"  # bump here and in __version__.py\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "python" / "flexaidds" / "__version__.py").write_text(
+        '__version__ = "2.3.0"\n', encoding="utf-8"
+    )
+    assert rv.project_version(tmp_path) == "2.3.0"
+    assert rv.check(tmp_path, "v2.3.0") == "2.3.0"
+
+
+def test_a_dynamic_version_is_not_mistaken_for_a_static_one(tmp_path: Path):
+    (tmp_path / "python" / "flexaidds").mkdir(parents=True)
+    (tmp_path / "python" / "pyproject.toml").write_text(
+        '[project]\nname = "flexaidds"\ndynamic = ["version"]\n', encoding="utf-8"
+    )
+    (tmp_path / "python" / "flexaidds" / "__version__.py").write_text(
+        '__version__ = "2.3.0"\n', encoding="utf-8"
+    )
+    with pytest.raises(rv.VersionMismatch):
+        rv.project_version(tmp_path)
+
+
+def _preflight_checker_step() -> dict:
+    """The preflight step that runs the version checker."""
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = [
+        step for step in data["jobs"]["preflight"]["steps"]
+        if "check_release_version.py" in (step.get("run") or "")
+        and "--selftest" not in (step.get("run") or "")
+    ]
+    assert len(steps) == 1, "exactly one preflight step must run the checker"
+    return steps[0]
+
+
+def test_preflight_passes_the_release_tag_to_the_checker():
+    """The tag must reach the checker as --tag, not merely sit in the env.
+
+    Grepping the file for the checker and for the tag expression passes even
+    when the command no longer carries --tag, which would leave the tag
+    uncompared while both strings are still present.
+    """
+    step = _preflight_checker_step()
+    passed = re.search(r'--tag\s+"?\$\{?(\w+)\}?"?', step["run"])
+    assert passed, f"the checker is invoked without --tag: {step['run']!r}"
+    variable = passed.group(1)
+    env = step.get("env") or {}
+    assert variable in env, f"--tag reads ${variable}, which the step does not set"
+    assert "github.event.release.tag_name" in str(env[variable]), (
+        f"${variable} does not carry the release tag"
+    )
+
+
+def test_a_tag_dispatch_is_not_exempt_from_the_tag_comparison():
+    """A manual run against a tag builds that tag's tree, so it is compared.
+
+    `github.event.release.tag_name` is empty outside a release event, so a
+    workflow_dispatch against a tag ref would otherwise reach publishing with
+    the tag never compared against the packaged version.
+    """
+    env = str((_preflight_checker_step().get("env") or {}).values())
+    assert "github.ref_name" in env, (
+        "a dispatch against a tag leaves the tag uncompared"
+    )
+    assert "github.ref_type" in env, (
+        "the tag fallback must apply to tag refs only, not to branches"
+    )

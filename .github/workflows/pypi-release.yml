@@ -40,11 +40,15 @@ jobs:
         with:
           python-version: "3.11"
 
-      # On workflow_dispatch there is no release tag, so there is nothing to
-      # compare against one; the two in-tree sources are still checked.
+      # A release event carries its tag. A workflow_dispatch does not, but it
+      # can still be dispatched against a tag ref, and that builds the tag's
+      # tree, so fall back to the ref name when the ref is a tag -- otherwise a
+      # dispatch reaches publishing with the tag never compared. A dispatch
+      # against a branch announces no version, so there is nothing to compare
+      # against a tag; the two in-tree sources are still checked.
       - name: Tag and package version agree
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name || '') }}
         run: python3 scripts/ci/check_release_version.py --tag "${RELEASE_TAG}"
 
       - name: Gate fires on the drift that shipped
