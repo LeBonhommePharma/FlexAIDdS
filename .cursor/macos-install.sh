@@ -47,8 +47,24 @@ fi
 export PATH="${REPO_ROOT}/.venv/bin:${PATH}"
 
 python -m pip install --upgrade pip
-python -m pip install -e "./python[dev,yaml]"
 python -m pip install "pybind11[global]" pandas matplotlib
+
+# Fetch the same Eigen pin CMake uses. setup.py will not see brew Eigen
+# (intentionally not installed) and otherwise skips flexaidds._core.
+EIGEN_INCLUDE_DIR="$(bash scripts/ci/eigen_pin.sh fetch /tmp/flexaidds-eigen)"
+export EIGEN_INCLUDE_DIR
+if [ ! -f "${EIGEN_INCLUDE_DIR}/Eigen/Dense" ]; then
+  echo "Pinned Eigen headers missing at ${EIGEN_INCLUDE_DIR}." >&2
+  exit 1
+fi
+
+python -m pip install -e "./python[dev,yaml]"
+python - <<'PY'
+import flexaidds as fd
+if not getattr(fd, "HAS_CORE_BINDINGS", False):
+    raise SystemExit("flexaidds._core did not build; native Python bindings are required")
+print("flexaidds", fd.__version__, "HAS_CORE_BINDINGS=True")
+PY
 
 # Metal shaders need the Xcode metal compiler. Download the component only
 # when it is missing; do not switch or reinstall Xcode here.
@@ -82,7 +98,8 @@ cmake -S . -B build -G Ninja \
   -DFLEXAIDS_USE_OPENMP=ON \
   -DBUILD_PYTHON_BINDINGS=ON \
   -DBUILD_TESTING=ON \
-  -DFLEXAIDS_STRICT_SOURCE_VALIDATION=ON
+  -DFLEXAIDS_STRICT_SOURCE_VALIDATION=ON \
+  -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="${REPO_ROOT}/python/flexaidds"
 
 if grep -E '^FLEXAIDS_USE_METAL:BOOL=OFF' build/CMakeCache.txt >/dev/null 2>&1; then
   echo "CMake resolved FLEXAIDS_USE_METAL=OFF despite -DFLEXAIDS_USE_METAL=ON." >&2
@@ -92,5 +109,6 @@ fi
 echo "macOS install complete."
 echo "Verify a build with:"
 echo "  cmake --build build --parallel"
+echo "  cmake --build build --parallel --target _core"
 echo "  ctest --test-dir build --output-on-failure"
 echo "  .venv/bin/python -m pytest python/tests -q"
