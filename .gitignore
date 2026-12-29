@@ -35,7 +35,11 @@ _deps/
 .DS_Store
 
 # Local IDE / coding-agent droppings — never FlexAIDdS source
-.cursor/
+# Track the Cloud Agent environment config and its macOS setup scripts.
+.cursor/*
+!.cursor/environment.json
+!.cursor/macos-base-install.sh
+!.cursor/macos-install.sh
 .windsurf/
 .continue/
 .gemini/
