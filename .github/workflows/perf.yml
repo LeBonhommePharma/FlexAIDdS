@@ -37,17 +37,17 @@ jobs:
           cmake --build build -j $(nproc)
 
       - name: Run benchmarks
+        # Both are switched on in the build step, so a missing one is a failure.
+        # Without pipefail the step takes tee's status and a crash reads as green.
         run: |
+          set -euo pipefail
           cd build
-          if [ -f benchmark_tencom ]; then
-            ./benchmark_tencom | tee tencom_bench.txt
-          fi
-          if [ -f benchmark_vcfbatch ]; then
-            ./benchmark_vcfbatch | tee vcfbatch_bench.txt
-          fi
+          ./benchmark_tencom | tee tencom_bench.txt
+          ./benchmark_vcfbatch | tee vcfbatch_bench.txt
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: benchmark-results
           path: build/*_bench.txt
+          if-no-files-found: error

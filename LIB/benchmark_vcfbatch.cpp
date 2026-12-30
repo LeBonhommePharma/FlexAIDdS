@@ -113,8 +113,12 @@ int main(int argc, char* argv[])
     std::mt19937 rng{42};
     std::uniform_real_distribution<double> dist(-180.0, 180.0);
 
+    // chromosome::genes is a non-owning pointer, so the genes live here.
+    std::vector<gene> gene_storage(static_cast<std::size_t>(pop_size) * n_genes);
     std::vector<chromosome> chroms(static_cast<std::size_t>(pop_size));
-    for (auto& c : chroms) {
+    for (std::size_t i = 0; i < chroms.size(); ++i) {
+        chromosome& c = chroms[i];
+        c.genes  = &gene_storage[i * n_genes];
         c.status = 's';  // 's' = needs scoring (not 'n' = already done)
         for (int j = 0; j < n_genes; ++j) {
             c.genes[j].to_ic = dist(rng);
