@@ -23,40 +23,25 @@
 #include <numeric>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
-// ─── minimal atom/resid stubs for benchmark (no real PDB needed) ─────────────
-// These replicate the FA struct layout used by TorsionalENM::build()
-static void synthesize_helix(std::vector<atom>& atoms_out,
-                               std::vector<resid>& resid_out,
-                               int n_residues,
-                               float rise_per_residue = 1.5f,
-                               float radius           = 2.3f)
+// ─── synthetic Cα trace for the benchmark (no real PDB needed) ───────────────
+static std::vector<std::array<float, 3>> synthesize_helix(int n_residues,
+                                                          float rise_per_residue = 1.5f,
+                                                          float radius           = 2.3f)
 {
-    atoms_out.clear();
-    resid_out.clear();
-
     const float turn_per_residue = 100.0f * 3.14159265f / 180.0f; // ~3.6 res/turn
 
+    std::vector<std::array<float, 3>> ca;
+    ca.reserve(static_cast<std::size_t>(n_residues));
     for (int r = 0; r < n_residues; ++r) {
-        atom ca;
-        memset(&ca, 0, sizeof(ca));
-        strncpy(ca.name, "CA", sizeof(ca.name) - 1);
-        ca.type     = 0;   // generic / C-alpha placeholder (int in current atom_struct)
-        ca.coor[0] = radius * std::cos(r * turn_per_residue);
-        ca.coor[1] = radius * std::sin(r * turn_per_residue);
-        ca.coor[2] = r * rise_per_residue;
-        ca.ofres    = r + 1;  // current field for residue membership (was .res in legacy layout)
-
-        resid res;
-        memset(&res, 0, sizeof(res));
-        strncpy(res.name, "ALA", sizeof(res.name) - 1);
-        res.number = r + 1;
-
-        atoms_out.push_back(ca);
-        resid_out.push_back(res);
+        ca.push_back({ radius * std::cos(r * turn_per_residue),
+                       radius * std::sin(r * turn_per_residue),
+                       r * rise_per_residue });
     }
+    return ca;
 }
 
 // ─── timer helper ─────────────────────────────────────────────────────────────
@@ -89,7 +74,7 @@ struct LightweightTENCoM {
 // ─── run one benchmark trial ──────────────────────────────────────────────────
 struct BenchResult {
     int    n_residues;
-    double build_ms_full;          // TorsionalENM::build()
+    double build_ms_full;          // TorsionalENM::build_from_ca()
     double build_ms_light;         // LightweightTENCoM (O(n²) contact scan)
     double sample_ms_full;         // 100 × TorsionalENM::sample()
     double sample_ms_light;        // 100 × LightweightTENCoM::bfactor_approx()
@@ -103,9 +88,7 @@ static BenchResult run_trial(int n_res) {
     BenchResult res{};
     res.n_residues = n_res;
 
-    std::vector<atom>  atoms;
-    std::vector<resid> residues;
-    synthesize_helix(atoms, residues, n_res);
+    const auto ca = synthesize_helix(n_res);
 
     std::mt19937 rng(42);
     const float T = 300.0f;
@@ -114,8 +97,9 @@ static BenchResult run_trial(int n_res) {
     {
         auto t0 = Clock::now();
         tencm::TorsionalENM enm;
-        enm.build(atoms.data(), residues.data(), n_res);
+        enm.build_from_ca(ca);
         res.build_ms_full = elapsed_ms(t0);
+        if (!enm.is_built()) throw std::runtime_error("elastic network was not built");
 
         auto t1 = Clock::now();
         std::vector<double> energies;
@@ -179,6 +163,7 @@ int main() {
               << "\n";
     std::cout << std::string(124, '-') << "\n";
 
+    int n_failed = 0;
     for (int n : sizes) {
         try {
             auto r = run_trial(n);
@@ -195,12 +180,13 @@ int main() {
                       << "\n";
         } catch (const std::exception& e) {
             std::cerr << "  [n=" << n << "] ERROR: " << e.what() << "\n";
+            ++n_failed;
         }
     }
 
     std::cout << "\nBenchmark complete.\n";
-    std::cout << "Key: Build_full = TorsionalENM::build() (Jacobi diagonalisation)\n";
+    std::cout << "Key: Build_full = TorsionalENM::build_from_ca() (full diagonalisation)\n";
     std::cout << "     Build_light = O(n) approximate (no diagonalisation)\n";
     std::cout << "     S = conformational entropy at 300K (kcal/mol/K)\n\n";
-    return 0;
+    return n_failed == 0 ? 0 : 1;
 }
