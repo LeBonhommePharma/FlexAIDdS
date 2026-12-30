@@ -58,7 +58,11 @@ jobs:
           # prompt they control. See anthropics/claude-code-action docs/security.md.
           allowed_bots: cursor,cursor[bot]
 
+      # The action hides its output on a public repo, so read the reason from
+      # the execution file. Do not print one fixed guess here: a refused bot, a
+      # dead token and a usage limit each need a different fix.
       - name: Note Claude reviewer outage
         if: steps.claude-review.outcome == 'failure'
-        run: |
-          echo "::warning::Claude Code Review SDK returned is_error:true with zero cost (auth/quota). This is not a review of the PR diff. Refresh CLAUDE_CODE_OAUTH_TOKEN or wait for the Anthropic cap to reset."
+        env:
+          EXECUTION_FILE: ${{ steps.claude-review.outputs.execution_file }}
+        run: python3 scripts/ci/claude_review_outcome.py --execution-file "$EXECUTION_FILE"
