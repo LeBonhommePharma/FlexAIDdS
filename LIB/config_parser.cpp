@@ -75,7 +75,17 @@ void apply_config(const json::Value& config, FA_Global* FA, GB_Global* GB,
         FA->useacs          = jbool(config, "scoring", "accessible_surface", false) ? 1 : 0;
         FA->acsweight       = jflt(config, "scoring", "acs_weight", 1.0f);
         FA->solventterm     = jflt(config, "scoring", "solvent_penalty", 0.0f);
-        FA->sas_weight      = jdbl(config, "scoring", "sas_weight", 1.0);
+        // sas_weight RESTORED to the published protocol, 1.0 -> 0.40. The key
+        // is absent from config_defaults.h, so THIS FALLBACK is the live
+        // default. LIB/DatasetRunner.cpp:6842 defaults the harness to 0.40 and
+        // :6835-6838 records that at 1.0 the SAS penalty dominates CF, so the
+        // crystal pose scores worse than shallow decoys. Same flip condition
+        // and same verification as the hbond keys in config_defaults.h: a
+        // correctness fix, bar NO REGRESSION, ratified by the owner
+        // 2026-12-30, checked byte-exact against the pre-flip binary at
+        // 6fff1490. To restore the old behaviour, pass
+        // {"scoring":{"sas_weight":1.0}}.
+        FA->sas_weight      = jdbl(config, "scoring", "sas_weight", 0.40);
         FA->pb_clash_weight   = jdbl(config, "scoring", "pb_clash_weight", 0.0);
         FA->pb_clash_exponent = jdbl(config, "scoring", "pb_clash_exponent", 3.0);
         FA->pb_clash_ratio    = jdbl(config, "scoring", "pb_clash_ratio", 0.75);

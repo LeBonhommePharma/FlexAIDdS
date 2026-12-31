@@ -30,10 +30,39 @@ inline json::Value flexaid_default_config() {
             {"accessible_surface", V(false)},    // ACS weighting
             {"acs_weight",       V(1.0)},
             {"solvent_penalty",  V(0.0)},
-            // Angular-dependent hydrogen bond potential
-            {"hbond_enabled",           V(false)},
-            {"hbond_search_enabled",    V(false)},
-            {"hbond_rank_enabled",      V(false)},
+            // Angular-dependent hydrogen bond potential.
+            //
+            // RESTORED to the published protocol. LIB/DatasetRunner.cpp:7398-7400
+            // emits all three as true and :6835 records that the v122 flip to
+            // false collapsed genuine top-1; the benchmark harness has injected
+            // them ever since v136. While these defaulted to false, a run that
+            // passed no dock_config.json scored with hydrogen bonding OFF, so
+            // the engine's own default and the protocol behind every published
+            // number were different protocols and nobody reproducing a number
+            // without a config could land on it.
+            //
+            // FLIP CONDITION, ratified by the owner 2026-12-30: this is a
+            // CORRECTNESS fix, not a candidate improvement, so the bar is NO
+            // REGRESSION and a null result is a PASS. Endpoint: CF of a frozen
+            // crystal pose and the rank of that pose within its own 160-pose
+            // ladder, paired within target, Astex Diverse published-85.
+            // Verified byte-exact against the pre-flip binary at 6fff1490:
+            // flipped-with-no-config reproduces unflipped-with-protocol-config,
+            // and flipped-with-old-values-config reproduces unflipped-with-no-
+            // config, so no result stored before this commit is orphaned.
+            // To restore the old behaviour, pass {"scoring":{"hbond_enabled":
+            // false,"hbond_search_enabled":false,"hbond_rank_enabled":false}}.
+            //
+            // NOTE, deliberately not fixed here: the inheritance at
+            // config_parser.cpp:101-102 is dead. It intends the split keys to
+            // fall back to hbond_enabled, but load_config merges these defaults
+            // first, so the keys are never null and jbool returns the stored
+            // value instead of the fallback. That is a separate defect and a
+            // separate change; flipping all three keys is what makes the
+            // default correct regardless of it.
+            {"hbond_enabled",           V(true)},
+            {"hbond_search_enabled",    V(true)},
+            {"hbond_rank_enabled",      V(true)},
             {"hbond_optimal_distance",  V(2.8)},
             {"hbond_optimal_angle",     V(180.0)},
             {"hbond_sigma_distance",    V(0.4)},
