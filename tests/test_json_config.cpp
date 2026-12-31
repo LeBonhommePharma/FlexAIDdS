@@ -251,3 +251,68 @@ TEST(ConfigDefaults, DefaultsAreValid) {
     // Non-overridden values should persist
     EXPECT_EQ(merged["ga"]["num_chromosomes"].as_int(), 1000);
 }
+
+// ===========================================================================
+// Published scoring defaults (#572).
+//
+// AGENTS.md "Preserve current ranking" requires new tests for any change to
+// pose ranking. These are those tests. They assert the merge path that
+// config_parser.cpp:44 actually runs, json::merge(defaults, user_config), so
+// they test behaviour rather than the shape of a header.
+//
+// The values asserted here ARE the protocol LIB/DatasetRunner.cpp writes into
+// every benchmark dock. A run that passes no dock_config.json has to land on
+// that same protocol, or the engine's default and the protocol behind every
+// published number are two different protocols.
+// ===========================================================================
+
+TEST(PublishedScoringDefaults, HydrogenBondingIsOnWhenNoConfigIsGiven) {
+    const json::Value cfg = flexaid_default_config();
+    const json::Value& s = cfg["scoring"];
+    ASSERT_TRUE(s["hbond_enabled"].is_bool());
+    ASSERT_TRUE(s["hbond_search_enabled"].is_bool());
+    ASSERT_TRUE(s["hbond_rank_enabled"].is_bool());
+    EXPECT_TRUE(s["hbond_enabled"].as_bool());
+    EXPECT_TRUE(s["hbond_search_enabled"].as_bool());
+    EXPECT_TRUE(s["hbond_rank_enabled"].as_bool());
+}
+
+TEST(PublishedScoringDefaults, SasWeightStaysOutOfTheDefaultsTable) {
+    // sas_weight's live default is the parser fallback at config_parser.cpp:78
+    // (0.40). jdbl returns its fallback only when the key is null, and
+    // load_config merges this table FIRST, so adding sas_weight here would make
+    // that fallback dead code — the exact trap the three hbond keys were in
+    // before #572, where config_parser.cpp's inheritance comment described
+    // behaviour the merge had already made unreachable. Keep it absent.
+    const json::Value cfg = flexaid_default_config();
+    EXPECT_TRUE(cfg["scoring"]["sas_weight"].is_null());
+}
+
+TEST(PublishedScoringDefaults, PreV122ValuesStillWinWhenGivenExplicitly) {
+    // The restore incantation in #572's commit message has to keep working, or
+    // no result stored before #572 can be reproduced. This is the same merge
+    // config_parser.cpp:44 performs.
+    const json::Value user = json::parse(
+        "{\"scoring\": {\"hbond_enabled\": false, \"hbond_search_enabled\": false,"
+        " \"hbond_rank_enabled\": false, \"sas_weight\": 1.0}}");
+    const json::Value merged = json::merge(flexaid_default_config(), user);
+    const json::Value& s = merged["scoring"];
+    EXPECT_FALSE(s["hbond_enabled"].as_bool());
+    EXPECT_FALSE(s["hbond_search_enabled"].as_bool());
+    EXPECT_FALSE(s["hbond_rank_enabled"].as_bool());
+    EXPECT_NEAR(s["sas_weight"].as_double(), 1.0, EPSILON);
+}
+
+TEST(PublishedScoringDefaults, TheTwoProtocolsAreDistinct) {
+    // Guards against the gate being welded shut: if an explicit old-values
+    // config produced the same settings as no config, the default would be
+    // unreachable and the two tests above would both pass vacuously.
+    const json::Value defaults = flexaid_default_config();
+    const json::Value user = json::parse(
+        "{\"scoring\": {\"hbond_enabled\": false, \"sas_weight\": 1.0}}");
+    const json::Value merged = json::merge(defaults, user);
+    EXPECT_NE(defaults["scoring"]["hbond_enabled"].as_bool(),
+              merged["scoring"]["hbond_enabled"].as_bool());
+    EXPECT_TRUE(defaults["scoring"]["sas_weight"].is_null());
+    EXPECT_FALSE(merged["scoring"]["sas_weight"].is_null());
+}
