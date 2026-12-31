@@ -6832,24 +6832,64 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
             // so with FLEXAIDDS_TENCOM_WEIGHT unset the emitted JSON is byte-
             // identical to before and ic2cf.cpp:29 still skips the ANM.
             const double tencom_w = protocol_cfg_.tencom_weight;
-            // v136: sas_weight / hbond_rank restored to the pre-v122 values
-            // (0.40 / true).  The v122 flip to 1.0 / false (152426c59) collapsed
-            // genuine top-1 from 52.2% to 6%: at sas_weight=1.0 the SAS penalty
-            // dominates CF, so the crystal pose scores worse than shallow decoys
-            // (native CF.sas 100-190 vs 25-65 for the elected GA pose) and the
-            // GA is driven out of the native basin.  Env-overridable so a future
-            // sweep cannot silently re-regress this without leaving a trace.
+            // THE RUNNER NO LONGER IMPOSES THE ENGINE'S SCORING DEFAULTS.
+            //
+            // Until this change the emitted config ALWAYS carried hbond_enabled,
+            // hbond_search_enabled, hbond_rank_enabled and sas_weight, so every
+            // dock ran under settings this file chose rather than the engine's
+            // own defaults.  Two consequences, both bad.  An A/B across those
+            // defaults ran two identical arms and could not fail, whatever the
+            // engine shipped.  And no stored benchmark number was a measurement
+            // of the engine as configured: each was a measurement under the
+            // settings imposed here.  Those numbers are not wrong; they are
+            // explicitly what they always were, and nothing restates them.
+            //
+            // The four keys are now written ONLY when a sweep asks for one by
+            // environment variable.  An ordinary run emits none of them, the
+            // engine's compiled defaults govern, and an A/B across them is live.
+            //
+            // COUPLED TO #572, WHICH MUST LAND FIRST OR TOGETHER WITH THIS.
+            // With #572's restored defaults (hbond true / sas 0.40) omitting the
+            // keys reproduces exactly what this file used to write, so results
+            // do not move.  WITHOUT #572 the engine's defaults are hbond false /
+            // sas 1.0 -- the pre-v122 regression described next -- and every
+            // benchmark silently runs under it.
+            //
+            // Why 0.40 / true are the values a sweep should reach for: the v122
+            // flip to 1.0 / false (152426c59) collapsed genuine top-1 from 52.2%
+            // to 6%.  At sas_weight=1.0 the SAS penalty dominates CF, so the
+            // crystal pose scores worse than shallow decoys (native CF.sas
+            // 100-190 vs 25-65 for the elected GA pose) and the GA is driven out
+            // of the native basin.
             double sas_weight = 0.40;
+            bool sas_weight_explicit = false;
             if (const char* env_sas = std::getenv("FLEXAIDDS_SAS_WEIGHT")) {
                 sas_weight = std::atof(env_sas);
+                sas_weight_explicit = true;
                 std::cout << tui::strawberry() << "[DatasetRunner]" << tui::reset() << " FLEXAIDDS_SAS_WEIGHT=" << sas_weight
-                          << " (default 0.40)\n";
+                          << " (overriding the engine default)\n";
             }
             bool hbond_rank = true;
+            bool hbond_rank_explicit = false;
             if (const char* env_hbr = std::getenv("FLEXAIDDS_HBOND_RANK")) {
                 hbond_rank = (std::atoi(env_hbr) != 0);
+                hbond_rank_explicit = true;
                 std::cout << tui::strawberry() << "[DatasetRunner]" << tui::reset() << " FLEXAIDDS_HBOND_RANK="
-                          << (hbond_rank ? "1" : "0") << " (default 1)\n";
+                          << (hbond_rank ? "1" : "0") << " (overriding the engine default)\n";
+            }
+            // Each fragment is a whole JSON line carrying its own trailing comma,
+            // or the empty string.  Emitting them inside the chain below keeps the
+            // object valid whether or not a sweep asked for the key.
+            std::string sas_weight_json;
+            if (sas_weight_explicit) {
+                std::ostringstream sw_os;
+                sw_os << "    \"sas_weight\": " << sas_weight << ",\n";
+                sas_weight_json = sw_os.str();
+            }
+            std::string hbond_rank_json;
+            if (hbond_rank_explicit) {
+                hbond_rank_json = std::string("    \"hbond_rank_enabled\": ")
+                                + (hbond_rank ? "true" : "false") + ",\n";
             }
             // Coarse-init grid resolution (Å). Configurable per-target via env so
             // tight/deep pockets (e.g. 1K3U) can use a finer scan without touching
@@ -7386,21 +7426,32 @@ BenchmarkReport DatasetRunner::run(const std::vector<DatasetEntry>& entries,
                    // GIST hard-disabled for strict claims until evaluator/grid
                    // type confusion is repaired (config_parser also force-off).
                    << "    \"gist_enabled\": false,\n"
-                   // v123: re-enable hbond_search (was false in v122/v122b).
-                   // Diagnosis: 1XOZ/1Y6R/1R55/1T46 all show best_score >> 0
-                   // (clashed poses) because VCT-only CF(native) is too weak
-                   // (-22 to -103 kcal) to guide the GA — hbond is the only
-                   // directional discriminator for these targets. In v119
-                   // (PSHARE+hbond), 1Y6R reached 2.00 Å; with SMFREE's
-                   // softer Boltzmann selection the false-minimum amplification
-                   // risk is substantially reduced. v136: hbond_rank restored to
-                   // true and sas_weight to 0.40 (see the override block above).
-                   << "    \"hbond_enabled\": true,\n"
-                   << "    \"hbond_search_enabled\": true,\n"
-                   << "    \"hbond_rank_enabled\": "
-                   << (hbond_rank ? "true" : "false") << ",\n"
+                   // hbond_enabled, hbond_search_enabled, hbond_rank_enabled and
+                   // sas_weight are NOT written here any more.  See the long note
+                   // beside sas_weight above: writing them made every A/B across
+                   // those defaults run two identical arms.  The engine's compiled
+                   // defaults now govern, and the two fragments below are empty
+                   // unless a sweep set FLEXAIDDS_HBOND_RANK / FLEXAIDDS_SAS_WEIGHT.
+                   //
+                   // Kept for the record, because it is why #572 restores these
+                   // values rather than leaving them off: with hbond off,
+                   // 1XOZ/1Y6R/1R55/1T46 all show best_score >> 0 (clashed poses)
+                   // because VCT-only CF(native) is too weak (-22 to -103 kcal) to
+                   // guide the GA — hbond is the only directional discriminator for
+                   // these targets.  In v119 (PSHARE+hbond), 1Y6R reached 2.00 Å.
+                   //
+                   // metal_coord_enabled is STILL imposed here.  It is the same
+                   // shape of fault as the four keys above — it writes true over a
+                   // compiled default of false — and it is deliberately left alone
+                   // in this pass, because changing it would move every
+                   // metal-containing target under a term whose three detection
+                   // defects are open (dead coordination-number half reading the
+                   // ligand atom, collapsed ligand donor types, bondless residues
+                   // after explicit H).  Fixing it is its own change with its own
+                   // measurement.
+                   << hbond_rank_json
                    << "    \"metal_coord_enabled\": true,\n"
-                   << "    \"sas_weight\": " << sas_weight << ",\n"
+                   << sas_weight_json
                    << "    \"tencom_weight\": " << tencom_w << ",\n"
                    << "    \"vct_entropy_weight\": " << vct_entropy_w << "\n"
                    << "  },\n"

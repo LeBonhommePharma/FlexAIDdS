@@ -561,21 +561,43 @@ def compute_all_metrics(
     if "entropy_rescue_rate" in to_compute:
         results["entropy_rescue_rate"] = entropy_rescue_rate(poses)
 
+    # ONE measurement under two key names, not two.
+    # docs/benchmark-observation-integrity.md says
+    # "entropy_reranked_docking_power_top1 and the historical docking_power_top1
+    # key use the declared Python proxy objective" -- so the two are the same
+    # endpoint by design, docking_power_top1 being the retained legacy name.
+    # This used to call docking_power() twice with byte-identical arguments,
+    # which put two numbers in the emitted table and read as two independent
+    # endpoints agreeing. Compute it ONCE and alias, so the identity the doc
+    # states lives in the code a reader of the table will check.
+    # It is NOT a third ranking: docking_power() offers "reranked" (by
+    # total_score, the declared proxy) and "generator" (the engine's emitted
+    # pose_rank) and nothing else, and ci_ranking_status is deliberately
+    # unregistered, so inventing an entropy ranking here would register an
+    # election rule nobody ratified. Whoever defines one replaces this alias in
+    # the same diff as the producer.
+    _proxy_top1 = None
+    if ("docking_power_top1" in to_compute
+            or "entropy_reranked_docking_power_top1" in to_compute):
+        _proxy_top1 = docking_power(poses, top_n=1, n_targets=n_targets)
+
     if "docking_power_top1" in to_compute:
-        results["docking_power_top1"] = docking_power(
-            poses, top_n=1, n_targets=n_targets)
+        results["docking_power_top1"] = _proxy_top1
 
     if "docking_power_top3" in to_compute:
         results["docking_power_top3"] = docking_power(
             poses, top_n=3, n_targets=n_targets)
 
     # Keep the emitted election separate from Python's declared proxy objective.
+    # This one IS a separate measurement: ranking="generator" reads the engine's
+    # own emitted pose_rank rather than re-sorting by total_score.
     if "generator_docking_power_top1" in to_compute or "docking_power_top1" in to_compute:
         results["generator_docking_power_top1"] = docking_power(
             poses, top_n=1, n_targets=n_targets, ranking="generator")
     if "entropy_reranked_docking_power_top1" in to_compute or "docking_power_top1" in to_compute:
-        results["entropy_reranked_docking_power_top1"] = docking_power(
-            poses, top_n=1, n_targets=n_targets)
+        if _proxy_top1 is None:
+            _proxy_top1 = docking_power(poses, top_n=1, n_targets=n_targets)
+        results["entropy_reranked_docking_power_top1"] = _proxy_top1
 
     # Library / S_top10 sampling ceiling. Rank is ignored. Empty attempts
     # stay in the denominator when n_targets is pinned, so a silent
