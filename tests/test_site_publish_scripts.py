@@ -44,6 +44,12 @@ class TestWorkflowDeploysPages(unittest.TestCase):
         self.assertNotIn("name: github-pages", WORKFLOW)
         self.assertNotIn("actions/deploy-pages@", WORKFLOW)
 
+    def test_every_push_to_main_refreshes_the_page(self) -> None:
+        """The page shows the commit count, so a path filter would leave it stale."""
+        triggers = WORKFLOW[WORKFLOW.index("\non:"):WORKFLOW.index("\nconcurrency:")]
+        self.assertIn("  push:\n    branches: [main]\n", triggers)
+        self.assertNotIn("paths", triggers)
+
     def test_update_site_dispatches_pages_on_gh_pages_ref(self) -> None:
         self.assertIn("gh workflow run pages.yml --ref gh-pages", WORKFLOW)
         self.assertIn("actions: write", WORKFLOW)

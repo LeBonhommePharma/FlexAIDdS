@@ -1,21 +1,13 @@
 name: Deploy Site
 
 on:
+  # Every push to main, not only docs. The page shows the commit count, so any
+  # merge makes it stale, and thebonhomme.com's own check (update-flexaidds-stats
+  # in lebonhommepharma.github.io) fails until the page is refreshed.
   push:
     branches: [main]
-    paths:
-      - 'README.md'
-      - 'docs/**'
-      - 'site/**'
-      - 'scripts/update_site_stats.py'
-      - 'scripts/sync_apex_to_ghpages.sh'
-      - 'scripts/sync_apex_to_usersite.sh'
-      - 'scripts/verify_live_site_stats.py'
-      - 'tests/test_site_publish_scripts.py'
-      - '.github/workflows/update-site.yml'
-      - '.github/workflows/pages.yml'
   schedule:
-    - cron: '0 6 * * *'    # Daily 06:00 UTC
+    - cron: '0 6 * * *'    # Daily 06:00 UTC, for stars and languages
   workflow_dispatch:
 
 concurrency:
